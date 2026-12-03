@@ -37,6 +37,9 @@
       <button class="nav" data-page="api">
         <span class="nav-icon">⌘</span> API 服务
       </button>
+      <button class="nav" data-page="embedding">
+        <span class="nav-icon">◈</span> Embedding
+      </button>
       <button class="nav" data-page="logs">
         <span class="nav-icon">≡</span> 运行日志
       </button>
@@ -379,6 +382,71 @@
               </tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      <!-- Embedding -->
+      <section class="page" id="page-embedding">
+        <h1>Embedding 侧车</h1>
+        <p class="lead">OpenAI 兼容的嵌入向量服务，独立于主 LLM 引擎运行，低内存占用，可被其他 Agent / 应用调用。</p>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">服务状态</div>
+              <div class="card-sub">ONNX Runtime · CPU 推理 · OpenAI /v1/embeddings</div>
+            </div>
+            <span class="tag" id="embStatusTag">未启动</span>
+          </div>
+          <div id="embStatusInfo" class="api-status">点击「启动」开始</div>
+          <div class="kv-grid" style="margin-top:12px">
+            <div class="kv-label">Base URL</div>
+            <div class="kv-value"><code id="embBaseUrl">—</code><button class="btn mini copy-btn" data-copy="embBaseUrl">复制</button></div>
+            <div class="kv-label">当前模型</div>
+            <div class="kv-value"><code id="embModelId">—</code></div>
+            <div class="kv-label">健康</div>
+            <div class="kv-value" id="embHealth">—</div>
+          </div>
+          <div class="card-actions" style="margin-top:14px">
+            <button class="btn primary" id="btnEmbStart">启动</button>
+            <button class="btn danger" id="btnEmbStop">停止</button>
+            <button class="btn ghost" id="btnEmbRefresh">刷新状态</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">选择模型</div>
+              <div class="card-sub">已内置 ONNX 转换的常用模型；支持 HuggingFace ID 或本地路径</div>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>模型 ID / 路径</label>
+            <input type="text" id="embModelInput" value="all-MiniLM-L6-v2" placeholder="all-MiniLM-L6-v2 或 /绝对/路径" />
+          </div>
+          <div class="field-hint">默认 all-MiniLM-L6-v2（384维·93M参数）。输入 HuggingFace repo ID 时会自动下载；也可填本地 model.onnx 所在目录。切换后需重启生效。</div>
+          <div class="card-actions" style="margin-top:12px">
+            <button class="btn ghost" id="btnEmbSwitch">切换并重启</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">快速测试</div>
+              <div class="card-sub">发送文本，查看生成向量与维度</div>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>测试文本</label>
+            <input type="text" id="embTestText" value="Hello world, this is a test." />
+          </div>
+          <div class="card-actions">
+            <button class="btn primary" id="btnEmbTest">生成 Embedding</button>
+          </div>
+          <pre id="embTestResult" class="api-result">尚未测试</pre>
+          <pre id="embTestVector" class="api-result hidden" style="word-break:break-all;max-height:120px;overflow-y:auto"></pre>
         </div>
       </section>
 

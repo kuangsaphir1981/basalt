@@ -1119,3 +1119,117 @@ async function checkForUpdate() {
 
 if ($('btnCheckUpdate')) $('btnCheckUpdate').addEventListener('click', checkForUpdate);
 refreshLocalVersion();
+
+// ============================================================================
+// Embedding Sidecar UI
+// ============================================================================
+let embPollTimer = null;
+
+async function refreshEmbStatus() {
+  try {
+    const s = await invoke('get_embedding_status');
+    const tag = $('embStatusTag');
+    const info = $('embStatusInfo');
+    const healthEl = $('embHealth');
+
+    if (s.running) {
+      tag.textContent = '运行中';
+      tag.className = 'tag ok';
+      info.textContent = `PID ${s.pid} · ${s.model_id}`;
+      if (s.health === 'healthy') {
+        healthEl.textContent = '✓ 健康';
+        healthEl.style.color = 'var(--green)';
+      } else if (s.health) {
+        healthEl.textContent = s.health;
+        healthEl.style.color = 'var(--amber)';
+      } else {
+        healthEl.textContent = '等待首次响应…';
+        healthEl.style.color = '';
+      }
+      $('embBaseUrl').textContent = s.openai_base_url;
+      $('embModelId').textContent = s.model_id;
+    } else {
+      tag.textContent = '已停止';
+      tag.className = 'tag';
+      info.textContent = '侧车未运行';
+      healthEl.textContent = '—';
+      healthEl.style.color = '';
+      $('embBaseUrl').textContent = '—';
+      $('embModelId').textContent = s.model_id || '—';
+    }
+  } catch (e) {
+    $('embStatusInfo').textContent = '查询失败: ' + e;
+  }
+}
+
+$('btnEmbStart').addEventListener('click', async () => {
+  const model = $('embModelInput').value.trim();
+  try {
+    const s = await invoke('start_embedding_sidecar', { modelId: model || undefined });
+    toast('Embedding 服务已启动');
+    refreshEmbStatus();
+  } catch (e) {
+    toast('启动失败: ' + e);
+  }
+});
+
+$('btnEmbStop').addEventListener('click', async () => {
+  try {
+    await invoke('stop_embedding_sidecar');
+    toast('Embedding 服务已停止');
+    refreshEmbStatus();
+  } catch (e) {
+    toast('停止失败: ' + e);
+  }
+});
+
+$('btnEmbRefresh').addEventListener('click', refreshEmbStatus);
+
+$('btnEmbSwitch').addEventListener('click', async () => {
+  const model = $('embModelInput').value.trim();
+  if (!model) return toast('请输入模型 ID 或路径');
+  try {
+    await invoke('reload_embedding_model', { modelId: model });
+    toast('已切换到: ' + model);
+    refreshEmbStatus();
+  } catch (e) {
+    toast('切换失败: ' + e);
+  }
+});
+
+async function testEmb() {
+  const text = $('embTestText').value.trim();
+  if (!text) return toast('请输入测试文本');
+  const resultEl = $('embTestResult');
+  const vecEl = $('embTestVector');
+  resultEl.textContent = '正在请求…';
+  resultEl.className = 'api-result';
+  vecEl.classList.add('hidden');
+  try {
+    const port = 6001; // default; read from status if needed
+    const resp = await fetch(`http://127.0.0.1:${port}/v1/embeddings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input: text, model: 'default' }),
+    });
+    const data = await resp.json();
+    resultEl.textContent = JSON.stringify({ object: data.object, model: data.model, num_embeddings: data.data.length }, null, 2);
+    vecEl.textContent = '向量维度: ' + (data.data[0]?.embedding?.length ?? '?') + '\n前 20 个值: ' + JSON.stringify(data.data[0]?.embedding?.slice(0, 20));
+    vecEl.classList.remove('hidden');
+  } catch (e) {
+    resultEl.textContent = '请求失败（请确认侧车已启动）: ' + e;
+  }
+}
+
+$('btnEmbTest').addEventListener('click', testEmb);
+
+// Watch nav clicks to start/stop polling
+document.querySelectorAll('.nav[data-page="embedding"]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if (embPollTimer) clearInterval(embPollTimer);
+    embPollTimer = setInterval(refreshEmbStatus, 3000);
+    refreshEmbStatus();
+  });
+});
+
+refreshEmbStatus();

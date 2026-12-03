@@ -409,6 +409,13 @@ pub(crate) fn cleanup_for_exit(state: &AppState) {
             }
         }
     }
+    // Also kill the embedding sidecar (Python uvicorn) so its port is freed.
+    if let Ok(mut guard) = state.embedding_process.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
     #[cfg(windows)]
     {
         if let Ok(Some(config)) = read_config(state) {

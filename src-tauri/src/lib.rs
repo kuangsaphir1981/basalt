@@ -3,6 +3,7 @@ mod api_key;
 mod converter;
 mod downloader;
 mod engine;
+mod embedding;
 mod environment;
 mod gpu;
 mod models;
@@ -64,6 +65,10 @@ pub fn run() {
             update::check_update,
             update::get_app_version,
             webproxy::start_web_proxy,
+            embedding::start_embedding_sidecar,
+            embedding::stop_embedding_sidecar,
+            embedding::get_embedding_status,
+            embedding::reload_embedding_model,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

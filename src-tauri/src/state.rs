@@ -33,6 +33,10 @@ pub struct AppState {
     /// File name currently being downloaded. Used to reject a duplicate
     /// download of the same target within one app process.
     pub active_download: Mutex<Option<String>>,
+    /// PID of the running embedding sidecar Python process, if any.
+    pub embedding_process: Mutex<Option<Child>>,
+    /// Port the embedding sidecar listens on (defaults to 6001).
+    pub embedding_port: Mutex<u16>,
     /// Per-user data directory: %APPDATA%/com.basalt.desktop
     pub data_dir: PathBuf,
     /// User-configurable directory settings.
@@ -45,6 +49,8 @@ impl AppState {
             engine_process: Mutex::new(None),
             download_process: Mutex::new(None),
             active_download: Mutex::new(None),
+            embedding_process: Mutex::new(None),
+            embedding_port: Mutex::new(6001),
             data_dir,
             settings: Mutex::new(settings),
         }
@@ -90,5 +96,9 @@ impl AppState {
 
     pub fn logs_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
+    }
+
+    pub fn embeddings_dir(&self) -> PathBuf {
+        self.data_dir.join("embeddings")
     }
 }
