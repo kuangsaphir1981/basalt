@@ -97,7 +97,10 @@ jobs:
           releaseDraft: false
           prerelease: true
           args: ""
-          releaseAssetNamePattern: "BasaltDesktop_[version][_setup][ext]"
+          # tauri-action@v0 uses `assetNamePattern` (v1 renamed it to
+          # `releaseAssetNamePattern`). [_setup] is "_setup" for the NSIS
+          # bundle, so this yields BasaltDesktop_<version>_setup.exe.
+          assetNamePattern: "BasaltDesktop_[version][_setup][ext]"
 
       - name: Rename artifacts + generate checksums
         shell: pwsh
