@@ -1010,3 +1010,58 @@ setInterval(() => {
   const page = $('page-api');
   if (page && page.classList.contains('active')) refreshRequests();
 }, 10000);
+
+// ---- Version + update check ----
+async function refreshLocalVersion() {
+  try {
+    const v = await invoke('get_app_version');
+    const el = $('appVersionLabel');
+    if (el && v) el.textContent = '版本 v' + v;
+  } catch (e) { /* ignore; footer stays with placeholder */ }
+}
+
+async function checkForUpdate() {
+  const btn = $('btnCheckUpdate');
+  const status = $('updateStatus');
+  if (btn) { btn.disabled = true; btn.textContent = '检查中…'; }
+  if (status) {
+    status.className = 'update-status';
+    status.textContent = '正在检查 GitHub Releases…';
+  }
+  try {
+    const info = await invoke('check_update');
+    refreshLocalVersion();
+    if (info.hasUpdate && info.releaseUrl) {
+      if (status) {
+        status.className = 'update-status has-update';
+        status.innerHTML = '';
+        const link = document.createElement('a');
+        link.href = info.releaseUrl;
+        link.textContent = '发现新版本 v' + info.latestVersion + '，点击查看';
+        link.addEventListener('click', (ev) => { ev.preventDefault(); invoke('open_external_url', { url: info.releaseUrl }); });
+        status.appendChild(link);
+      }
+      toast('发现新版本 v' + info.latestVersion);
+    } else if (info.latestVersion) {
+      if (status) {
+        status.className = 'update-status ok';
+        status.textContent = info.status;
+      }
+    } else {
+      if (status) {
+        status.className = 'update-status error';
+        status.textContent = info.status || '检查失败';
+      }
+    }
+  } catch (e) {
+    if (status) {
+      status.className = 'update-status error';
+      status.textContent = '检查失败: ' + e;
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '检查更新'; }
+  }
+}
+
+if ($('btnCheckUpdate')) $('btnCheckUpdate').addEventListener('click', checkForUpdate);
+refreshLocalVersion();

@@ -1,0 +1,139 @@
+# Auto-release Basalt Desktop on desktop-app tag push.
+#
+# Trigger: push a tag like `v0.1.3-desktop` (or `v0.1.3`).
+# What it does:
+#   1. Checks out the branch the tag points to.
+#   2. Verifies that the tag's version matches package.json.
+#   3. Builds the NSIS installer + portable exe via tauri-action.
+#   4. Renames the artifacts and generates SHA256SUMS_<version>.txt.
+#   5. Creates (or updates) the matching GitHub Release.
+#
+# Required GitHub Secrets: none. The built-in GITHUB_TOKEN is enough because
+# the workflow runs in the same repo that owns the releases.
+name: Release desktop
+
+"on":
+  push:
+    tags:
+      - "v*-desktop"
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version from tag
+        id: tag
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          VERSION="${VERSION%-desktop}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Tag: $TAG → version: $VERSION"
+
+      - name: Verify tag matches package version
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.tag.outputs.version }}"
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($pkg -ne $tauri) {
+            Write-Error "package.json ($pkg) and tauri.conf.json ($tauri) versions differ"
+            exit 1
+          }
+          if ($pkg -ne $tag) {
+            Write-Error "Tag version ($tag) does not match package.json ($pkg). Bump versions before tagging."
+            exit 1
+          }
+          Write-Host "Version verified: $pkg"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: "x86_64-pc-windows-msvc"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build Tauri (NSIS + portable)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Basalt Desktop ${{ steps.tag.outputs.version }}
+          releaseBody: |
+            Release built automatically from tag `${{ github.ref_name }}`.
+
+            Assets:
+            - `BasaltDesktop_${{ steps.tag.outputs.version }}_setup.exe` — NSIS installer
+            - `BasaltDesktop_${{ steps.tag.outputs.version }}_portable.exe` — portable exe
+            - `SHA256SUMS_${{ steps.tag.outputs.version }}.txt` — checksums
+          releaseDraft: false
+          prerelease: true
+          args: ""
+
+      - name: Rename artifacts + generate checksums
+        shell: pwsh
+        run: |
+          $version = "${{ steps.tag.outputs.version }}"
+          $dist = "dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          $setup = Get-ChildItem -Recurse "src-tauri/target" -Filter "Basalt Desktop_*_x64-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $portable = Get-ChildItem -Recurse "src-tauri/target" -Filter "basalt-desktop.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+
+          if (-not $setup) { Write-Error "NSIS installer not found under src-tauri/target"; exit 1 }
+          if (-not $portable) { Write-Error "Portable exe not found under src-tauri/target"; exit 1 }
+
+          Copy-Item $setup.FullName "$dist/BasaltDesktop_${version}_setup.exe" -Force
+          Copy-Item $portable.FullName "$dist/BasaltDesktop_${version}_portable.exe" -Force
+
+          $lines = @()
+          foreach ($name in @("BasaltDesktop_${version}_setup.exe",
+                              "BasaltDesktop_${version}_portable.exe")) {
+            $hash = (Get-FileHash -LiteralPath "$dist/$name" -Algorithm SHA256).Hash.ToLower()
+            $lines += "$hash *$name"
+          }
+          Set-Content -LiteralPath "$dist/SHA256SUMS_${version}.txt" -Value $lines -Encoding utf8
+          Get-Content "$dist/SHA256SUMS_${version}.txt"
+
+      - name: Upload checksums to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          VERSION="${{ steps.tag.outputs.version }}"
+          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null)
+          if ! echo "$ASSETS" | grep -q "SHA256SUMS_${VERSION}.txt"; then
+            gh release upload "$TAG" "dist/SHA256SUMS_${VERSION}.txt" --clobber
+            echo "Uploaded SHA256SUMS_${VERSION}.txt"
+          else
+            echo "SHA256SUMS_${VERSION}.txt already present, skipping upload"
+          fi

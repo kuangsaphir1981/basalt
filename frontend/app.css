@@ -341,3 +341,21 @@ h1 { font-size: 22px; font-weight: 600; margin-bottom: 8px; }
 .req-status.error { background: #fcebeb; color: #a32d2d; }
 .req-tokens { font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; }
 .req-rate { font-size: 11px; color: var(--muted); }
+
+/* ---- Sidebar footer: version + update check ---- */
+.sidebar-version {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-bottom: 6px;
+}
+.sidebar-version #appVersionLabel { font-size: 12px; color: var(--muted); font-weight: 600; }
+.sidebar-version .btn.mini {
+  font-size: 11px; padding: 3px 9px; white-space: nowrap;
+}
+.update-status {
+  font-size: 11px; line-height: 1.5; color: var(--muted);
+  min-height: 16px; margin-bottom: 6px; word-break: break-word;
+}
+.update-status.has-update { color: #0f6e56; font-weight: 600; }
+.update-status.has-update a { color: #0f6e56; text-decoration: underline; cursor: pointer; }
+.update-status.error { color: #a93226; }
+.update-status.ok { color: var(--muted); }

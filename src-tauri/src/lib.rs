@@ -10,6 +10,7 @@ mod service;
 mod settings;
 mod state;
 mod tuning;
+mod update;
 
 use state::AppState;
 use tauri::Manager;
@@ -58,6 +59,8 @@ pub fn run() {
             converter::list_gguf_files,
             converter::check_gguf_convertible,
             converter::convert_gguf,
+            update::check_update,
+            update::get_app_version,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
