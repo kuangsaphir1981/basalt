@@ -290,7 +290,9 @@ function setupProgress(area, fill, text, options = {}) {
       const conns = data.connections ? `${data.connections} 连接` : '';
       const engine = data.engine === 'aria2' ? '⚡ aria2 加速' : 'HTTP';
       text.textContent = `${pct.toFixed(1)}% · ${fmtSize(data.downloaded)} / ${data.total ? fmtSize(data.total) : '?'} · ${speed} · ${conns} [${engine}]`;
-      if (badgeEl) { badgeEl.textContent = `实时 ${pct.toFixed(1)}%`; badgeEl.classList.add('active'); }
+      // Backend now reports total on-disk progress (same basis as the model
+      // list), so use the same "已完成" wording for consistency.
+      if (badgeEl) { badgeEl.textContent = `已完成 ${pct.toFixed(1)}%`; badgeEl.classList.add('active'); }
     } else if (e === 'log') {
       if (data.line && text.dataset.lastProgress !== 'done') {
         text.textContent = data.line;

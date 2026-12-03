@@ -147,6 +147,19 @@ async fn download_with_aria2(
         line: "使用 aria2 多线程加速下载（16 连接，支持断点续传）".to_string(),
     });
 
+    // On resume, aria2 reports *session* bytes (e.g. 28% of the remaining
+    // chunk), while the model list shows *total* on-disk progress (98.7%).
+    // To keep one consistent percentage everywhere, measure the real file on
+    // disk for progress and use aria2 only for speed/connection count.
+    let pre_existing = if target.exists() {
+        std::fs::metadata(target).map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    // Expected total: aria2's session total + bytes already on disk. Updated
+    // from the first progress line so we do not depend on the model preset.
+    let mut total_bytes: u64 = 0;
+
     let mut cmd = Command::new(&exe);
     crate::process_util::no_window(&mut cmd);
     let mut child = cmd
@@ -191,7 +204,23 @@ async fn download_with_aria2(
     });
 
     while let Some(line) = rx.recv().await {
-        if let Some((downloaded, total, connections, speed)) = parse_progress(&line) {
+        if let Some((_session_dl, session_total, connections, speed)) = parse_progress(&line) {
+            // aria2's percentage on a resumed run can be computed on the
+            // remaining chunk only (e.g. 28% of the last 1.6GiB), while the
+            // model list shows total on-disk progress (98.7%). Unify on total
+            // progress so the live panel matches the list:
+            //   downloaded = real file size on disk (authoritative)
+            //   total      = aria2's full size if it already covers the file,
+            //                otherwise pre-existing bytes + session total.
+            let on_disk = std::fs::metadata(target).map(|m| m.len()).unwrap_or(pre_existing);
+            let full_total = if session_total >= on_disk {
+                session_total
+            } else {
+                pre_existing.saturating_add(session_total)
+            };
+            if full_total > total_bytes { total_bytes = full_total; }
+            let total = if total_bytes > 0 { total_bytes } else { on_disk };
+            let downloaded = if total > 0 { on_disk.min(total) } else { on_disk };
             let _ = on_event.send(FetchEvent::Progress {
                 downloaded, total, speed_bps: speed, connections, engine: "aria2".to_string(),
             });
