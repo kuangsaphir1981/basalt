@@ -16,7 +16,7 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir().expect("无法获取数据目录");
@@ -59,6 +59,20 @@ pub fn run() {
             converter::check_gguf_convertible,
             converter::convert_gguf,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    // Normal window close goes through ExitRequested/Exit. Kill the engine and
+    // free the configured port so the next launch does not see "port in use".
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { .. } => {
+            let state = app_handle.state::<AppState>();
+            service::cleanup_for_exit(&state);
+        }
+        tauri::RunEvent::Exit => {
+            let state = app_handle.state::<AppState>();
+            service::cleanup_for_exit(&state);
+        }
+        _ => {}
+    });
 }

@@ -225,6 +225,12 @@ pub async fn start_engine(state: State<'_, AppState>) -> Result<EngineStatus, St
     let config = read_config(&state)?
         .ok_or_else(|| "尚未生成配置，请先完成向导".to_string())?;
 
+    // A previous desktop session may have exited without killing its engine
+    // (or the user may have started a wrapper manually). Clear a stale Basalt
+    // listener before binding, otherwise the engine exits with "port in use".
+    #[cfg(windows)]
+    free_configured_port(config.port);
+
     if config.engine_version.is_empty() {
         return Err("未找到已安装的引擎，请先下载 Basalt 引擎包".to_string());
     }
@@ -287,6 +293,90 @@ pub async fn stop_engine(state: State<'_, AppState>) -> Result<EngineStatus, Str
         pid: None,
         error: None,
     })
+}
+
+#[cfg(windows)]
+fn command_no_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(windows)]
+fn port_owner_pid(port: u16) -> Option<u32> {
+    let mut cmd = Command::new("netstat");
+    cmd.arg("-ano").arg("-p").arg("TCP");
+    command_no_window(&mut cmd);
+    let output = cmd.output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let suffix = format!(":{}", port);
+    for line in text.lines() {
+        if !(line.contains("LISTENING") || line.contains("LISTEN")) {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 5 && parts[1].ends_with(&suffix) {
+            if let Ok(pid) = parts[parts.len() - 1].parse::<u32>() {
+                if pid != std::process::id() {
+                    return Some(pid);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn is_basalt_like_process(pid: u32) -> bool {
+    let mut cmd = Command::new("tasklist");
+    cmd.args([
+        "/FI",
+        &format!("PID eq {}", pid),
+        "/FO",
+        "CSV",
+        "/NH",
+    ]);
+    command_no_window(&mut cmd);
+    let output = match cmd.output() {
+        Ok(o) => o,
+        Err(_) => return true,
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    text.contains("basalt") || text.contains("python")
+}
+
+#[cfg(windows)]
+fn kill_process_tree(pid: u32) {
+    let mut cmd = Command::new("taskkill");
+    cmd.arg("/PID").arg(pid.to_string()).arg("/T").arg("/F");
+    command_no_window(&mut cmd);
+    let _ = cmd.output();
+}
+
+#[cfg(windows)]
+fn free_configured_port(port: u16) {
+    if let Some(pid) = port_owner_pid(port) {
+        if is_basalt_like_process(pid) {
+            kill_process_tree(pid);
+        }
+    }
+}
+
+/// Kill anything we own before the desktop app exits. Tauri drops the Child
+/// handle on close but Windows does not kill the OS process with it; that left
+/// the engine listening on 8080 and the next launch failed with "port in use".
+pub(crate) fn cleanup_for_exit(state: &AppState) {
+    if let Ok(mut guard) = state.engine_process.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(Some(config)) = read_config(state) {
+            free_configured_port(config.port);
+        }
+    }
 }
 
 /// Find the newest official engine log under ~/.cache/basalt/<id>/engine.log.

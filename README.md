@@ -79,7 +79,7 @@ npm run tauri build       # 生成 NSIS 安装包
 产物位置：
 
 - 独立可执行程序：`src-tauri/target/release/basalt-desktop.exe`
-- Windows 安装包：`src-tauri/target/release/bundle/nsis/Basalt Desktop_0.1.1_x64-setup.exe`
+- Windows 安装包：`src-tauri/target/release/bundle/nsis/Basalt Desktop_0.1.2_x64-setup.exe`
 - MSI 包（若本机具备 WiX Toolset）：`src-tauri/target/release/bundle/msi/`
 
 也可以直接双击 `scripts/build.bat`。
