@@ -1,0 +1,22 @@
+<svg viewBox="0 0 680 436" width="100%" xmlns="http://www.w3.org/2000/svg">
+<title>Basalt Desktop 分层架构</title>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5"/>
+</marker>
+</defs>
+<g><rect x="140" y="40" width="400" height="56" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+<text x="340" y="68" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#26215C">桌面 App · Tauri 2 / WebView2</text></g>
+<path d="M340 96 L340 120" fill="none" stroke="#888" stroke-width="1.5" marker-end="url(#arrow)"/>
+<g><rect x="140" y="120" width="400" height="56" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+<text x="340" y="148" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#042C53">前端界面 · 纯静态 HTML/CSS/JS</text></g>
+<path d="M340 176 L340 200" fill="none" stroke="#888" stroke-width="1.5" marker-end="url(#arrow)"/>
+<g><rect x="140" y="200" width="400" height="56" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="340" y="228" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#04342C">Rust 后端 · 环境检测 / 下载 / 进程管理</text></g>
+<path d="M340 256 L340 280" fill="none" stroke="#888" stroke-width="1.5" marker-end="url(#arrow)"/>
+<g><rect x="140" y="280" width="400" height="56" rx="8" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<text x="340" y="308" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#412402">官方引擎包 · windows-x64.zip</text></g>
+<path d="M340 336 L340 360" fill="none" stroke="#888" stroke-width="1.5" marker-end="url(#arrow)"/>
+<g><rect x="140" y="360" width="400" height="56" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="340" y="388" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#2C2C2A">硬门槛 · Blackwell GPU + 20~155GB 模型</text></g>
+</svg>

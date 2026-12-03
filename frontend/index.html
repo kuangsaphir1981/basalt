@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Basalt Desktop</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">B</div>
+        <div>
+          <div class="brand-name">Basalt Desktop</div>
+          <div class="brand-sub">本地大模型工作台</div>
+        </div>
+      </div>
+      <div class="status-pill" id="statusPill">
+        <span class="dot"></span><span id="statusText">环境检测中...</span>
+      </div>
+    </header>
+
+    <aside class="sidebar">
+      <button class="nav active" data-page="env">
+        <span class="nav-icon">◆</span> 环境检测
+      </button>
+      <button class="nav" data-page="engine">
+        <span class="nav-icon">▣</span> 引擎安装
+      </button>
+      <button class="nav" data-page="models">
+        <span class="nav-icon">◇</span> 模型管理
+      </button>
+      <button class="nav" data-page="control">
+        <span class="nav-icon">▶</span> 启动控制
+      </button>
+      <button class="nav" data-page="api">
+        <span class="nav-icon">⌘</span> API 服务
+      </button>
+      <button class="nav" data-page="logs">
+        <span class="nav-icon">≡</span> 运行日志
+      </button>
+      <button class="nav" data-page="storage">
+        <span class="nav-icon">▤</span> 存储设置
+      </button>
+      <div class="sidebar-footer">
+        <div>版本 v0.1.0</div>
+        <div>MIT License</div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- 环境检测 -->
+      <section class="page active" id="page-env">
+        <h1>环境检测</h1>
+        <p class="lead">Basalt 需要 NVIDIA Blackwell 显卡（RTX 50 系等）与 CUDA 13 驱动。我们会自动检查你的机器。</p>
+        <div id="envChecks" class="check-grid">
+          <div class="check-card loading">正在检测...</div>
+        </div>
+        <button class="btn primary" id="btnRecheck">重新检测</button>
+      </section>
+
+      <!-- 引擎安装 -->
+      <section class="page" id="page-engine">
+        <h1>引擎安装</h1>
+        <p class="lead">下载官方 Basalt Windows 推理引擎，解压到本地。所有文件保存在用户目录，不污染系统。</p>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">官方引擎包</div>
+              <div class="card-sub">来源：github.com/jesdga95/basalt/releases</div>
+            </div>
+            <span class="tag">推荐 v0.6.2</span>
+          </div>
+          <div class="form-row">
+            <label>版本号</label>
+            <input type="text" id="engineVersion" value="0.6.2" placeholder="例如 0.6.2" />
+          </div>
+          <div class="progress-wrap hidden" id="engineProgress">
+            <div class="progress-bar"><div class="progress-fill" id="engineFill"></div></div>
+            <div class="progress-text" id="engineProgressText">下载中...</div>
+          </div>
+          <div class="card-actions">
+            <button class="btn primary" id="btnDownloadEngine">下载并安装</button>
+            <button class="btn ghost" id="btnRefreshEngines">刷新已安装</button>
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="card-title">已安装的引擎</div>
+          <div id="engineList" class="list"></div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">运行环境依赖</div>
+              <div class="card-sub">官方引擎包不含 CUDA 库与 Python 环境，需补齐后才能启动</div>
+            </div>
+            <span class="tag" id="runtimeTag">检测中...</span>
+          </div>
+          <div id="runtimeChecks" class="check-grid" style="margin:12px 0">
+            <div class="check-card loading">正在检测...</div>
+          </div>
+          <div class="progress-wrap hidden" id="runtimeProgress">
+            <div class="progress-bar"><div class="progress-fill" id="runtimeFill"></div></div>
+            <div class="progress-text" id="runtimeProgressText">准备中...</div>
+          </div>
+          <div id="runtimeLog" class="runtime-log hidden"></div>
+          <div class="card-actions">
+            <button class="btn primary" id="btnPrepareRuntime">一键补齐运行环境</button>
+            <button class="btn ghost" id="btnRefreshRuntime">刷新状态</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 模型管理 -->
+      <section class="page" id="page-models">
+        <h1>模型管理</h1>
+        <p class="lead">选择一个模型下载。模型文件体积很大（20GB 起步），请确保磁盘空间充足。</p>
+        <div class="progress-panel" id="modelProgress">
+          <div class="progress-head">
+            <span class="progress-title" id="modelProgressTitle">下载进度</span>
+            <span class="progress-badge" id="modelProgressBadge">准备中</span>
+          </div>
+          <div class="progress-bar"><div class="progress-fill" id="modelFill"></div></div>
+          <div class="progress-text" id="modelProgressText">等待下载开始...</div>
+        </div>
+        <div class="scan-bar">
+          <span id="scanInfo">扫描模型目录中...</span>
+          <button class="btn ghost" id="btnRescan">重新扫描</button>
+        </div>
+        <div id="modelList" class="model-grid"></div>
+        <div class="card" style="margin-top:16px">
+          <div class="card-title">已下载的模型</div>
+          <div id="downloadedList" class="list"></div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">本地 GGUF 文件 · 转换为 Basalt</div>
+              <div class="card-sub">转换前会自动预检。注意：仅支持 Basalt 认可的架构，且 embedding/head 需为 BF16/F16/F32；重度量化（IQ2/IQ3）通常无法转换。转换比官方包慢。</div>
+            </div>
+            <button class="btn ghost" id="btnRescanGguf">重新扫描</button>
+          </div>
+          <div id="ggufInfo" class="path-info">扫描中...</div>
+          <div id="ggufList" class="list"></div>
+          <div class="progress-wrap hidden" id="convertProgress">
+            <div class="progress-bar"><div class="progress-fill" id="convertFill"></div></div>
+            <div class="progress-text" id="convertProgressText">准备转换...</div>
+            <pre id="convertLog" class="convert-log"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 启动控制 -->
+      <section class="page" id="page-control">
+        <h1>启动控制</h1>
+        <p class="lead">配置服务并一键启动。启动后会自动打开本地 Web 界面。</p>
+        <div class="card">
+          <div class="card-title">服务配置</div>
+          <div class="form-grid">
+            <div class="form-row">
+              <label>引擎版本</label>
+              <input type="text" id="cfgEngine" placeholder="例如 0.6.2" />
+            </div>
+            <div class="form-row">
+              <label>端口</label>
+              <input type="number" id="cfgPort" value="8080" />
+            </div>
+            <div class="form-row span2">
+              <label>模型路径</label>
+              <input type="text" id="cfgModel" placeholder="选择下方已下载模型，或手动填写路径" />
+            </div>
+            <div class="form-row">
+              <label>对话上下文（max-context）</label>
+              <select id="cfgContextMode">
+                <option value="auto" selected>自动（推荐 · 128K，适合 Agent 长对话）</option>
+                <option value="manual">手动指定（高级）</option>
+              </select>
+              <div class="field-hint" id="ctxAutoHint">自动模式：128K 上下文并自动裁剪过大的 max_tokens，兼容 WorkBuddy / Claude Code 等长时间 Agent 对话</div>
+            </div>
+            <div class="form-row" id="ctxManualRow" style="display:none">
+              <label>上下文长度（tokens）</label>
+              <input type="number" id="cfgMaxContext" value="131072" min="1024" step="1024" />
+              <div class="field-hint">范围 1024~1048576；越大占用内存越多，太小会让 Agent 报 400</div>
+            </div>
+            <div class="form-row">
+              <label>GPU（显卡编号）</label>
+              <input type="text" id="cfgGpu" value="0" />
+              <div class="field-hint">0 = 第一张卡（主卡，按 nvidia-smi 编号）；多卡可填 0,1 或 all。此项无 auto，留 0 即用第一张卡</div>
+            </div>
+          </div>
+          <details class="advanced-box" id="advancedBox">
+            <summary>⚙ 高级设置（显存 / 精度 / 裁剪策略）</summary>
+            <div class="form-grid" style="margin-top:14px">
+              <div class="form-row">
+                <label>KV 精度</label>
+                <select id="cfgKv">
+                  <option value="nvfp4">nvfp4（最低占用，16GB 卡推荐）</option>
+                  <option value="fp8">fp8</option>
+                  <option value="int8">int8</option>
+                  <option value="fp16">fp16</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label>显存内专家数（expert-cache）</label>
+                <input type="number" id="cfgExpertCache" value="1200" min="0" placeholder="留空=自动" />
+                <div class="field-hint" id="expertCacheHint">越小越多专家卸载到内存；16GB 卡通用默认 1200，Inkling 2 Mini 实测 1600 更快</div>
+              </div>
+              <div class="form-row">
+                <label>显存预留 MiB（vram-reserve）</label>
+                <input type="number" id="cfgVramReserve" value="300" min="256" placeholder="默认 700" />
+                <div class="field-hint">给 CUDA 内核留的空间，最小 256</div>
+              </div>
+              <div class="form-row">
+                <label><input type="checkbox" id="cfgFitMaxTokens" checked style="width:auto;margin-right:6px" />自动裁剪过大的 max_tokens</label>
+                <div class="field-hint">Agent 常带 max_tokens=18000，开启后自动缩到剩余空间，避免 400</div>
+              </div>
+            </div>
+          </details>
+          <div class="card-actions">
+            <button class="btn ghost" id="btnLowVram">⚡ 16GB 显卡低显存预设</button>
+            <button class="btn ghost" id="btnSaveConfig">保存配置</button>
+            <button class="btn primary" id="btnStart">启动引擎</button>
+            <button class="btn danger" id="btnStop">停止</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">一键性能调优（basalt-probe）</div>
+              <div class="card-sub">调用官方工具实测本机速度与参数建议，即点即用</div>
+            </div>
+            <span class="tag" id="probeTag">未运行</span>
+          </div>
+          <p style="font-size:12px;color:var(--muted);margin-bottom:12px">调优会独占显卡约 1-2 分钟，需先停止引擎。部分模型（如 Inkling 2 Mini）官方不支持自动调优，会在下方说明原因。</p>
+          <div class="card-actions">
+            <button class="btn primary" id="btnRunProbe">⚡ 一键优化本机参数</button>
+          </div>
+          <pre id="probeLog" class="probe-log hidden"></pre>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-title">运行状态</div>
+          <div id="runStatus" class="run-status">未运行</div>
+          <div class="card-actions">
+            <button class="btn ghost" id="btnOpenWeb">打开 Web 界面</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- API 服务 -->
+      <section class="page" id="page-api">
+        <h1>API 服务</h1>
+        <p class="lead">Basalt 内置 OpenAI 兼容接口。其他 Agent / 应用把 Base URL 指向下面地址即可接入。</p>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">服务状态</div>
+              <div class="card-sub">实时探测 /v1/models</div>
+            </div>
+            <span class="tag" id="apiTag">未检测</span>
+          </div>
+          <div id="apiStatus" class="api-status">点击「检测 API」查看状态</div>
+          <div class="card-actions">
+            <button class="btn primary" id="btnApiCheck">检测 API</button>
+            <button class="btn ghost" id="btnOpenWebApi">打开 Web 界面</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-title">连接信息</div>
+          <div class="kv-grid">
+            <div class="kv-label">Base URL</div>
+            <div class="kv-value"><code id="apiBaseUrl">http://127.0.0.1:8080/v1</code><button class="btn mini copy-btn" data-copy="apiBaseUrl">复制</button></div>
+            <div class="kv-label">模型列表</div>
+            <div class="kv-value"><code id="apiModelsUrl">http://127.0.0.1:8080/v1/models</code><button class="btn mini copy-btn" data-copy="apiModelsUrl">复制</button></div>
+            <div class="kv-label">对话端点</div>
+            <div class="kv-value"><code id="apiChatUrl">http://127.0.0.1:8080/v1/chat/completions</code><button class="btn mini copy-btn" data-copy="apiChatUrl">复制</button></div>
+            <div class="kv-label">模型 ID</div>
+            <div class="kv-value"><code id="apiModelId">—</code><button class="btn mini copy-btn" data-copy="apiModelId">复制</button></div>
+            <div class="kv-label">API Key</div>
+            <div class="kv-value">
+              <span id="apiKeyStatus" class="key-status">未设置（本地无需鉴权）</span>
+              <button class="btn mini" id="btnChangeKey">更改密钥</button>
+              <button class="btn mini" id="btnRemoveKey">移除密钥</button>
+            </div>
+          </div>
+          <div class="note" style="margin-top:14px">其他 Agent 配置示例：OpenAI Base URL = <code>http://127.0.0.1:8080/v1</code>，API Key 填上面生成的密钥（未设置时任意填写即可），Model = 上面检测到的模型 ID。设置密钥后需<strong>重启引擎</strong>才生效。</div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-title">测试请求</div>
+          <div class="form-row">
+            <label>模型 ID（自动填充，可修改）</label>
+            <input type="text" id="apiTestModel" placeholder="例如 Inkling 2 Mini" />
+          </div>
+          <div class="form-row">
+            <label>消息</label>
+            <input type="text" id="apiTestMessage" value="你好，用一句话介绍自己" />
+          </div>
+          <div class="form-row">
+            <label>会话 ID（可选 · 开启会话复用可大幅提速）</label>
+            <div class="path-row">
+              <input type="text" id="apiSessionId" placeholder="填入固定 ID，多次请求会复用同一段对话缓存" />
+              <select id="apiSessionHeader" class="session-header-select">
+                <option value="x-session-id">x-session-id（通用）</option>
+                <option value="x-llm-flow-id">x-llm-flow-id</option>
+                <option value="x-claude-code-session-id">x-claude-code-session-id</option>
+                <option value="x-session-affinity">x-session-affinity</option>
+              </select>
+            </div>
+            <div class="field-hint">同一会话 ID 连续发消息，引擎会复用已缓存的历史 KV，避免每次重读 40K+ tokens。留空则每次独立请求。Agent 客户端（如 WorkBuddy/Claude Code）需在自身配置里设置对应请求头。</div>
+          </div>
+          <div class="card-actions">
+            <button class="btn primary" id="btnApiTest">发送测试请求</button>
+          </div>
+          <pre id="apiTestResult" class="api-result">尚未测试</pre>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">curl 示例</div>
+              <div class="card-sub">可直接粘贴到终端验证</div>
+            </div>
+            <button class="btn ghost copy-btn" data-copy="apiCurl">复制</button>
+          </div>
+          <pre id="apiCurl" class="api-curl"></pre>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">请求</div>
+              <div class="card-sub" id="reqSummary">读取引擎原生统计中...</div>
+            </div>
+            <button class="btn ghost" id="btnRefreshRequests">刷新</button>
+          </div>
+          <div class="req-toolbar">
+            <div class="req-filters">
+              <button class="req-filter active" data-filter="all">全部</button>
+              <button class="req-filter" data-filter="active">活跃</button>
+              <button class="req-filter" data-filter="done">完成</button>
+              <button class="req-filter" data-filter="error">错误</button>
+            </div>
+            <input type="text" id="reqSearch" class="req-search" placeholder="客户端、模型或请求 ID..." />
+          </div>
+          <div class="req-table-wrap">
+            <table class="req-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>客户端 / 端点</th>
+                  <th>状态</th>
+                  <th>输入 / 输出词元数</th>
+                  <th>时长</th>
+                </tr>
+              </thead>
+              <tbody id="reqBody">
+                <tr><td colspan="5" class="req-empty">暂无请求记录</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 日志 -->
+      <section class="page" id="page-logs">
+        <h1>运行日志</h1>
+        <div class="card">
+          <div class="card-actions">
+            <button class="btn ghost" id="btnRefreshLog">刷新日志</button>
+          </div>
+          <pre id="logContent" class="log-view">暂无日志</pre>
+        </div>
+      </section>
+
+      <!-- 存储设置 -->
+      <section class="page" id="page-storage">
+        <h1>存储设置</h1>
+        <p class="lead">自定义引擎和模型的存放位置。模型文件通常 20GB~155GB，建议放在空间充足的非系统盘。</p>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">引擎安装目录</div>
+              <div class="card-sub">存放 Basalt 推理引擎程序</div>
+            </div>
+          </div>
+          <div id="enginePathInfo" class="path-info">加载中...</div>
+          <div class="form-row">
+            <label>自定义路径（留空则使用默认位置）</label>
+            <div class="path-row">
+              <input type="text" id="storageEnginePath" placeholder="例如 D:\\Basalt\\engines" />
+              <button class="btn ghost" id="btnPickEngine">浏览...</button>
+            </div>
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">模型下载目录</div>
+              <div class="card-sub">存放 .basalt 模型文件，需要大量磁盘空间</div>
+            </div>
+          </div>
+          <div id="modelPathInfo" class="path-info">加载中...</div>
+          <div class="form-row">
+            <label>自定义路径（留空则使用默认位置）</label>
+            <div class="path-row">
+              <input type="text" id="storageModelPath" placeholder="例如 D:\\Basalt\\models" />
+              <button class="btn ghost" id="btnPickModel">浏览...</button>
+            </div>
+          </div>
+        </div>
+        <div class="card-actions">
+          <button class="btn primary" id="btnSavePaths">保存设置</button>
+          <button class="btn ghost" id="btnResetPaths">恢复默认</button>
+        </div>
+        <div class="note">修改目录后，已下载的文件不会自动迁移，请手动移动或在对应页面重新下载。</div>
+      </section>
+    </main>
+
+    <!-- 更改 API 密钥弹窗（Strato 风格） -->
+    <div class="modal-backdrop" id="keyModal">
+      <div class="modal">
+        <div class="modal-head">
+          <h2>更改 API 密钥</h2>
+          <button class="modal-close" id="btnKeyClose" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="key-shield">🛡</div>
+          <h3>保护连接</h3>
+          <p class="modal-desc">密钥可让其他应用连接 Basalt。</p>
+          <label class="modal-label">你的新密钥</label>
+          <div class="key-input-row">
+            <input type="text" id="keyInput" class="key-input" autocomplete="off" spellcheck="false" />
+            <button class="btn mini" id="btnKeyToggle">显示</button>
+            <button class="btn mini" id="btnKeyCopy" title="复制">⧉</button>
+          </div>
+          <div class="key-actions">
+            <button class="btn ghost" id="btnKeyRegen">⚡ 重新生成一个</button>
+            <button class="btn ghost" id="btnKeyCustom">使用自己的密钥</button>
+          </div>
+          <p class="modal-note">将此密钥复制到客户端。选择「使用此密钥」后即可生效。旧密钥将失效。若引擎正在运行，需重启引擎后新密钥才生效。</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" id="btnKeyCancel">取消</button>
+          <button class="btn primary" id="btnKeyApply">使用此密钥</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

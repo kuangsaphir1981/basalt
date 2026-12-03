@@ -1,0 +1,10 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+.workbuddy/
+dist/
+*.log
+.DS_Store
+*.exe
+*.msi
+*.zip

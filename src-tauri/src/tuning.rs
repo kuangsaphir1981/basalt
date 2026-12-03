@@ -1,0 +1,132 @@
+//! Hardware auto-tuning via Basalt's official `basalt-probe` tool.
+//!
+//! `basalt-probe` benchmarks the machine and prints suggested values (e.g.
+//! --pool-workers). It is manual: it changes and saves nothing. Importantly,
+//! not every model supports PROBE (Inkling 2 Mini reports "has no probe"), so
+//! we stream the raw output and let the UI explain unsupported models.
+
+use crate::engine::basalt_exe;
+use crate::service::read_config;
+use crate::state::AppState;
+use serde::Serialize;
+use std::process::{Command, Stdio};
+use tauri::ipc::Channel;
+use tauri::State;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TuneEvent {
+    Log { line: String },
+    Done { text: String, unsupported: bool },
+    Error { message: String },
+}
+
+/// Run `basalt-probe` for the installed engine + configured model and stream
+/// its output line by line. The caller must have stopped the engine first
+/// (PROBE starts its own engine instance and needs the GPU exclusively).
+#[tauri::command]
+pub async fn run_probe(
+    state: State<'_, AppState>,
+    on_event: Channel<TuneEvent>,
+) -> Result<String, String> {
+    let config = read_config(&state)?
+        .ok_or_else(|| "尚未生成配置，请先到「启动控制」保存配置".to_string())?;
+    if config.engine_version.is_empty() {
+        return Err("未找到已安装的引擎".to_string());
+    }
+    let engine_root = state.engines_dir().join(format!("v{}", config.engine_version));
+    let probe = engine_root.join("bin").join("basalt-probe.exe");
+    let engine = basalt_exe(&state.engines_dir(), &config.engine_version);
+    if !probe.exists() {
+        return Err(format!("未找到 basalt-probe: {}", probe.display()));
+    }
+    if !engine.exists() {
+        return Err(format!("未找到引擎: {}", engine.display()));
+    }
+    if config.model_path.is_empty() {
+        return Err("尚未选择模型".to_string());
+    }
+
+    let _ = on_event.send(TuneEvent::Log {
+        line: "正在启动官方 basalt-probe（会独占显卡，请勿同时运行引擎）...".to_string(),
+    });
+
+    // Build args: probe file, then engine flags after `--`.
+    let mut cmd = Command::new(&probe);
+    cmd.current_dir(&engine_root)
+        .arg("--model")
+        .arg(&config.model_path)
+        .arg("--engine")
+        .arg(&engine)
+        .arg("--")
+        .arg("--expert-cache")
+        .arg(config.expert_cache.unwrap_or(0).to_string())
+        .arg("--vram-reserve-mib")
+        .arg(config.vram_reserve_mib.unwrap_or(300).to_string())
+        .arg("--kv")
+        .arg(&config.kv)
+        .arg("--max-context")
+        .arg(config.max_context.unwrap_or(65536).to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let child = cmd.spawn().map_err(|e| format!("启动 probe 失败: {}", e))?;
+
+    // Read both stdout and stderr to end. Spawn a blocking thread for the
+    // process so we don't block the async runtime.
+    let handle = tokio::task::spawn_blocking(move || {
+        use std::io::{BufRead, BufReader};
+        let mut child = child;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let mut all: Vec<String> = Vec::new();
+
+        if let Some(out) = stdout {
+            for line in BufReader::new(out).lines().flatten() {
+                all.push(line.clone());
+                let _ = on_event.send(TuneEvent::Log { line });
+            }
+        }
+        if let Some(err) = stderr {
+            for line in BufReader::new(err).lines().flatten() {
+                all.push(line.clone());
+                let _ = on_event.send(TuneEvent::Log { line });
+            }
+        }
+        let _ = child.wait();
+        let text = all.join("\n");
+        let unsupported = text.contains("has no probe") || text.contains("no probe");
+        let _ = on_event.send(TuneEvent::Done {
+            text: text.clone(),
+            unsupported,
+        });
+        text
+    });
+
+    let text = handle.await.map_err(|e| format!("probe 线程失败: {}", e))?;
+    Ok(text)
+}
+
+/// Parse suggested numeric flags from a probe report into key/value pairs.
+/// Probe prints lines like `--pool-workers 12` or a table; we extract any
+/// `--flag value` tokens so the UI can show what to apply.
+pub fn parse_suggestions(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for i in 0..words.len().saturating_sub(1) {
+        let w = words[i];
+        if matches!(
+            w,
+            "--pool-workers"
+                | "--adapt-every"
+                | "--adapt-swaps"
+                | "--adapt-decay"
+                | "--prefill-cpu-share"
+                | "--expert-profile-save"
+        ) {
+            let val = words[i + 1].trim_end_matches(',').to_string();
+            out.push((w.to_string(), val));
+        }
+    }
+    out
+}
