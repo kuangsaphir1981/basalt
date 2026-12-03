@@ -447,6 +447,7 @@ async function saveConfig() {
     vramReserveMib: vrRaw === '' ? null : parseInt(vrRaw),
     maxContext,
     fitMaxTokens: $('cfgFitMaxTokens').checked,
+    vision: $('cfgVision') ? $('cfgVision').value : 'dynamic',
     residentExperts: false,
   };
   try {
@@ -469,6 +470,8 @@ function applyLowVramPreset() {
   $('cfgContextMode').value = 'auto';
   syncContextMode();
   $('cfgFitMaxTokens').checked = true;
+  // Keep image input on: `dynamic` holds no VRAM at rest on the 16GB preset.
+  if ($('cfgVision')) $('cfgVision').value = 'dynamic';
   if ($('expertCacheHint')) {
     $('expertCacheHint').textContent = inkling
       ? 'Inkling 2 Mini 实测最优：1600 专家驻留显存；1800 在 128K 下会超出显存预留'

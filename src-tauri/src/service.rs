@@ -24,6 +24,11 @@ pub struct ServerConfig {
     /// Let Basalt shrink an oversized `max_tokens` to the room left in the
     /// context instead of rejecting the request with HTTP 400.
     pub fit_max_tokens: bool,
+    /// Image input mode: `off`, `dynamic`, `cpu`, or a GPU number. `dynamic`
+    /// runs the encoder in-engine on the main GPU and holds no VRAM at rest,
+    /// which is the recommended mode for vision-capable models on 16GB cards.
+    /// Requires a .basalt model with a `vision/mmproj` section.
+    pub vision: String,
     /// Deprecated: only Flash-Next uses resident-experts; kept for compatibility.
     pub resident_experts: bool,
     pub api_key: Option<String>,
@@ -44,6 +49,7 @@ impl Default for ServerConfig {
             vram_reserve_mib: Some(300),
             max_context: Some(131072),
             fit_max_tokens: true,
+            vision: "dynamic".to_string(),
             resident_experts: false,
             api_key: None,
         }
@@ -80,9 +86,16 @@ pub async fn save_config(state: State<'_, AppState>, config: ServerConfig) -> Re
     if let Some(ctx) = config.max_context {
         model_entry["max-context"] = serde_json::json!(ctx);
     }
-    // Vision is off by default: it is only needed for image input and costs
-    // ~0.6 GB of VRAM. Users can enable it via the flags if needed.
-    model_entry["vision"] = serde_json::json!("off");
+    // Vision mode from the UI. `dynamic` keeps no VRAM at rest (it borrows
+    // expert-cache slots only while encoding an image), so it is safe to leave
+    // on for vision-capable models such as Inkling 2 Mini. `off` rejects all
+    // image input at the API with "server was started without image input".
+    let vision = if config.vision.trim().is_empty() {
+        "off".to_string()
+    } else {
+        config.vision.trim().to_string()
+    };
+    model_entry["vision"] = serde_json::json!(vision);
 
     let mut engine = serde_json::Map::new();
     if let Some(cache) = config.expert_cache {
@@ -134,6 +147,10 @@ pub(crate) fn read_config(state: &AppState) -> Result<Option<ServerConfig>, Stri
     let vram_reserve_mib = v["engine"]["vram-reserve-mib"].as_u64().map(|n| n as u32);
     let max_context = v["models"][0]["max-context"].as_u64().map(|n| n as u32);
     let fit_max_tokens = v["engine"]["fit-max-tokens"].as_bool().unwrap_or(true);
+    let vision = v["models"][0]["vision"]
+        .as_str()
+        .unwrap_or("dynamic")
+        .to_string();
 
     let engine_version = {
         let mut versions: Vec<String> = std::fs::read_dir(state.engines_dir())
@@ -155,10 +172,11 @@ pub(crate) fn read_config(state: &AppState) -> Result<Option<ServerConfig>, Stri
         gpu,
         expert_cache,
         vram_reserve_mib,
-        max_context,
-        fit_max_tokens,
-        resident_experts: resident,
-        api_key: None,
+            max_context,
+            fit_max_tokens,
+            vision,
+            resident_experts: resident,
+            api_key: None,
     }))
 }
 

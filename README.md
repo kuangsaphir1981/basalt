@@ -96,7 +96,7 @@ Basalt 的核心理念：**大模型不必全部塞进显存，放不下的 MoE 
 | `vram-reserve-mib` | 300 | 300 | CUDA 内核预留显存 |
 | `kv` | nvfp4 | nvfp4 | KV cache 最低精度，约 10 KiB/位置 |
 | `max-context` | 131072 | 131072 | 128K，兼容长时间 Agent 对话 |
-| `vision` | off | off | 关闭图像编码器，省显存 |
+| `vision` | dynamic | dynamic | 图像输入；`dynamic` 平时不占显存，仅处理图片时借用专家缓存 |
 | `fit-max-tokens` | true | true | Agent 传入过大 `max_tokens` 时自动裁剪，避免 400 |
 
 **为什么必须设置 `expert-cache`**：不设置时引擎 `auto` 模式会尽量把专家放显存，16GB 卡计算后 KV pool 分不到空间，报 `0 MiB are left beside the weights`。显式指定 `expert-cache` 强制专家卸载到内存，这是官方文档里低显存运行的推荐做法。
@@ -166,6 +166,24 @@ Basalt 的核心理念：**大模型不必全部塞进显存，放不下的 MoE 
 启用 API Key 后，所有 `/v1/*` 请求需要 `Authorization: Bearer <key>` 或 `x-api-key`。密钥通过 `--api-key-file` 传入，不会出现在进程命令行中。修改密钥后需重启引擎。
 
 长时间 Agent 对话建议同时设置会话亲和请求头，例如 `x-session-id`、`x-llm-flow-id`、`x-claude-code-session-id`；桌面版可测试和生成示例，实际 header 需在 Agent 客户端配置。
+
+## 图像输入（vision）
+
+模型能否看图取决于两件事，缺一不可：
+
+1. **模型包自带视觉投影器**：官方 `Inkling-2-Mini-NVFP4-MX8.basalt` 内含 vision encoder + projector（BF16，约 0.6 GB），可以直接看图；自行从 GGUF 转换时若未提供 `--mmproj`，转出的包没有视觉能力。
+2. **引擎配置开启 vision**：启动器「启动控制 → 高级设置 → 图像输入（vision）」。默认 `dynamic`，平时不占显存，仅在编码图片时借用专家缓存槽位，编码后原样归还。其他选项：`off`（关闭，API 会返回 `400 this server was started without image input`）、`cpu`（慢）、`0`（主卡独立编码器）。
+
+低显存预设和默认配置都已启用 `dynamic`，重启引擎后即可发送图片。请求格式用 OpenAI 兼容的 content blocks：
+
+```json
+{"model": "Inkling-2-Mini-NVFP4-MX8", "messages": [{"role": "user", "content": [
+  {"type": "text", "text": "描述这张图"},
+  {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}
+]}]}
+```
+
+注意：图片不能放在 system prompt 里；单张图上限 64 兆像素、32 MiB；Inkling 2 Mini 不支持视频输入。
 
 ## 已知限制
 

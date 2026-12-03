@@ -221,6 +221,16 @@
                 <label><input type="checkbox" id="cfgFitMaxTokens" checked style="width:auto;margin-right:6px" />自动裁剪过大的 max_tokens</label>
                 <div class="field-hint">Agent 常带 max_tokens=18000，开启后自动缩到剩余空间，避免 400</div>
               </div>
+              <div class="form-row">
+                <label>图像输入（vision）</label>
+                <select id="cfgVision">
+                  <option value="dynamic" selected>dynamic（推荐 · 不占常驻显存）</option>
+                  <option value="off">off（关闭，无法看图）</option>
+                  <option value="cpu">cpu（用 CPU 编码，较慢）</option>
+                  <option value="0">0（主卡独立编码器）</option>
+                </select>
+                <div class="field-hint">模型需自带视觉投影器（如官方 Inkling 2 Mini）。dynamic 平时不占显存，仅处理图片时借用专家缓存；关闭则 API 直接返回 400</div>
+              </div>
             </div>
           </details>
           <div class="card-actions">
