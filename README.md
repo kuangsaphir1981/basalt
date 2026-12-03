@@ -73,7 +73,7 @@ basalt-desktop/
 
 ```bash
 npm install               # 首次构建
-npm run tauri build       # 生成 MSI 和 NSIS 安装包
+npm run tauri build       # 生成 NSIS 安装包
 ```
 
 产物位置：

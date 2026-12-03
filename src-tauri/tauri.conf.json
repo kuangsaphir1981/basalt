@@ -26,7 +26,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": ["nsis"],
     "publisher": "NeoTiko",
     "copyright": "Copyright © 2026 NeoTiko",
     "icon": [
