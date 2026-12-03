@@ -139,7 +139,9 @@ async fn ensure_toolchain(state: &AppState, on_event: Option<&Channel<ConvertEve
     let _ = std::fs::remove_dir_all(&extract_tmp);
     std::fs::create_dir_all(&extract_tmp).map_err(|e| e.to_string())?;
 
-    let status = Command::new("tar")
+    let mut extract = Command::new("tar");
+    crate::process_util::no_window(&mut extract);
+    let status = extract
         .args(["-xzf", &tmp.to_string_lossy(), "-C", &extract_tmp.to_string_lossy()])
         .status()
         .map_err(|e| format!("解压工具链失败: {}", e))?;
@@ -182,10 +184,14 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Find a usable Python interpreter (prefer `py -3`, then `python`).
 fn find_python() -> Option<(String, Vec<String>)> {
-    if Command::new("py").args(["-3", "--version"]).output().map_or(false, |o| o.status.success()) {
+    let mut py = Command::new("py");
+    crate::process_util::no_window(&mut py);
+    if py.args(["-3", "--version"]).output().map_or(false, |o| o.status.success()) {
         return Some(("py".to_string(), vec!["-3".to_string()]));
     }
-    if Command::new("python").arg("--version").output().map_or(false, |o| o.status.success()) {
+    let mut python = Command::new("python");
+    crate::process_util::no_window(&mut python);
+    if python.arg("--version").output().map_or(false, |o| o.status.success()) {
         return Some(("python".to_string(), vec![]));
     }
     None
@@ -195,7 +201,9 @@ fn find_python() -> Option<(String, Vec<String>)> {
 fn ensure_deps(python: &str, py_args: &[String], on_event: Option<&Channel<ConvertEvent>>) -> Result<(), String> {
     // Probe for the key third-party modules the converter imports.
     let probe = "import numpy, jinja2, regex, yaml, tqdm, PIL, pypdf, psutil";
-    let check = Command::new(python)
+    let mut check_cmd = Command::new(python);
+    crate::process_util::no_window(&mut check_cmd);
+    let check = check_cmd
         .args(py_args)
         .args(["-c", probe])
         .output()
@@ -209,7 +217,9 @@ fn ensure_deps(python: &str, py_args: &[String], on_event: Option<&Channel<Conve
             line: "缺少 Python 依赖，正在自动安装（首次需要）...".to_string(),
         });
     }
-    let status = Command::new(python)
+    let mut install = Command::new(python);
+    crate::process_util::no_window(&mut install);
+    let status = install
         .args(py_args)
         .args(["-m", "pip", "install", "numpy", "jinja2", "regex", "pyyaml", "tqdm", "pillow", "pypdf", "psutil"])
         .status()
@@ -236,7 +246,9 @@ pub async fn check_gguf_convertible(
     let (python, python_args) = find_python().ok_or_else(|| "未找到 Python 3.10+".to_string())?;
     ensure_deps(&python, &python_args, None)?;
 
-    let output = Command::new(&python)
+    let mut preflight = Command::new(&python);
+    crate::process_util::no_window(&mut preflight);
+    let output = preflight
         .args(&python_args)
         .arg(&convert_py)
         .arg("--gguf").arg(&gguf_path)
@@ -293,6 +305,7 @@ pub async fn convert_gguf(
     });
 
     let mut cmd = Command::new(&python);
+    crate::process_util::no_window(&mut cmd);
     cmd.args(&python_args);
     cmd.arg(&convert_py)
         .arg("--gguf").arg(&gguf_path)

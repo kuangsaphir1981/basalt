@@ -249,7 +249,9 @@ fn run_command_streaming(
     on_event: &Channel<FetchEvent>,
 ) -> Result<(), String> {
     use std::io::BufRead;
-    let mut child = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    crate::process_util::no_window(&mut command);
+    let mut child = command
         .args(args)
         .current_dir(cwd)
         .stdout(std::process::Stdio::piped())
@@ -282,7 +284,9 @@ fn run_command_streaming(
 
 /// Find a usable Python launcher (`py -3` preferred on Windows).
 fn python_launcher() -> Option<(&'static str, Vec<&'static str>)> {
-    if let Ok(output) = std::process::Command::new("py")
+    let mut py = std::process::Command::new("py");
+    crate::process_util::no_window(&mut py);
+    if let Ok(output) = py
         .args(["-3", "--version"])
         .output()
     {
@@ -290,7 +294,9 @@ fn python_launcher() -> Option<(&'static str, Vec<&'static str>)> {
             return Some(("py", vec!["-3"]));
         }
     }
-    if let Ok(output) = std::process::Command::new("python")
+    let mut python = std::process::Command::new("python");
+    crate::process_util::no_window(&mut python);
+    if let Ok(output) = python
         .arg("--version")
         .output()
     {

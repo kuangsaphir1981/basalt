@@ -147,7 +147,9 @@ async fn download_with_aria2(
         line: "使用 aria2 多线程加速下载（16 连接，支持断点续传）".to_string(),
     });
 
-    let mut child = Command::new(&exe)
+    let mut cmd = Command::new(&exe);
+    crate::process_util::no_window(&mut cmd);
+    let mut child = cmd
         .args([
             "-x16", "-s16", "-k10M",        // 16 connections, 10MiB chunks
             "-c",                            // continue (resume)

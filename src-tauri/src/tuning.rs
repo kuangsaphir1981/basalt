@@ -53,6 +53,7 @@ pub async fn run_probe(
 
     // Build args: probe file, then engine flags after `--`.
     let mut cmd = Command::new(&probe);
+    crate::process_util::no_window(&mut cmd);
     cmd.current_dir(&engine_root)
         .arg("--model")
         .arg(&config.model_path)

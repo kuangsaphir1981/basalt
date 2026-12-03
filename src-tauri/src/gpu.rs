@@ -49,7 +49,9 @@ fn parse_driver_major(driver: &str) -> u32 {
 
 /// Query the primary NVIDIA GPU via nvidia-smi.
 fn query_gpu() -> Option<GpuInfo> {
-    let output = Command::new("nvidia-smi")
+    let mut smi = Command::new("nvidia-smi");
+    crate::process_util::no_window(&mut smi);
+    let output = smi
         .args([
             "--query-gpu=name,compute_cap,driver_version,memory.total,memory.free",
             "--format=csv,noheader,nounits",
@@ -85,7 +87,9 @@ fn query_gpu() -> Option<GpuInfo> {
 
 fn query_python() -> Option<String> {
     for exe in ["py", "python", "python3"] {
-        if let Ok(output) = Command::new(exe).arg("--version").output() {
+        let mut cmd = Command::new(exe);
+        crate::process_util::no_window(&mut cmd);
+        if let Ok(output) = cmd.arg("--version").output() {
             if output.status.success() {
                 let v = String::from_utf8_lossy(&output.stdout).trim().to_string();
                 let v2 = String::from_utf8_lossy(&output.stderr).trim().to_string();

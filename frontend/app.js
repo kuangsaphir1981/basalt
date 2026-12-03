@@ -661,9 +661,20 @@ async function testApi() {
 async function openWeb() {
   const port = (apiState && apiState.port) || parseInt($('cfgPort').value) || 8080;
   try {
-    await invoke('open_external_url', { url: `http://127.0.0.1:${port}/` });
+    // Open through the local proxy so the official Web UI receives the saved
+    // API key in its sessionStorage automatically (no manual paste). The proxy
+    // only injects into HTML on 127.0.0.1 and forwards everything to Basalt.
+    const info = await invoke('start_web_proxy');
+    await invoke('open_external_url', { url: info.url });
+    toast('已打开 Web UI（API Key 已自动填入）');
   } catch (e) {
-    toast('打开浏览器失败: ' + e);
+    // Fallback: direct URL if the proxy cannot start for any reason.
+    try {
+      await invoke('open_external_url', { url: `http://127.0.0.1:${port}/` });
+      toast('已打开 Web UI（如提示输入密钥，请在 API 服务页复制）');
+    } catch (e2) {
+      toast('打开浏览器失败: ' + e2);
+    }
   }
 }
 

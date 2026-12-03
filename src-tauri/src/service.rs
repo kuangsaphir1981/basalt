@@ -267,6 +267,9 @@ pub async fn start_engine(state: State<'_, AppState>) -> Result<EngineStatus, St
     let log_file = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
 
     let mut command = Command::new(&exe);
+    // basalt.exe is a console-subsystem binary: without this the GUI app
+    // flashes a black cmd window over the UI on every start.
+    crate::process_util::no_window(&mut command);
     command
         .current_dir(engine_root)
         .arg("serve")
@@ -313,10 +316,8 @@ pub async fn stop_engine(state: State<'_, AppState>) -> Result<EngineStatus, Str
     })
 }
 
-#[cfg(windows)]
 fn command_no_window(cmd: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    crate::process_util::no_window(cmd);
 }
 
 #[cfg(windows)]

@@ -6,11 +6,13 @@ mod engine;
 mod environment;
 mod gpu;
 mod models;
+mod process_util;
 mod service;
 mod settings;
 mod state;
 mod tuning;
 mod update;
+mod webproxy;
 
 use state::AppState;
 use tauri::Manager;
@@ -61,6 +63,7 @@ pub fn run() {
             converter::convert_gguf,
             update::check_update,
             update::get_app_version,
+            webproxy::start_web_proxy,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
