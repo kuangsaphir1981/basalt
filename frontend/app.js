@@ -156,6 +156,11 @@ async function refreshModels() {
     const models = await invoke('list_models');
     const downloaded = await invoke('list_downloaded_models');
     const downloadedIds = new Set(downloaded.map(d => d.id));
+    // Clean id -> display name map for resume buttons (no status badges).
+    window.__modelVariantLabels = {};
+    models.forEach(m => m.variants.forEach(v => {
+      window.__modelVariantLabels[v.id] = m.name;
+    }));
     $('modelList').innerHTML = models.map(m => {
       const options = m.variants.map(v => `<option value="${v.id}">${v.label} — ${v.sizeGb.toFixed(1)} GB</option>`).join('');
       const firstVariant = m.variants[0];
@@ -194,19 +199,20 @@ async function refreshModels() {
     });
     $('downloadedList').innerHTML = downloaded.length
       ? downloaded.map(d => {
-          let badge;
+          // Status and progress are separate boxes with different colors:
+          // status = what state the file is in, progress = how much is on disk.
+          let statusBox, progressBox = '';
           if (!d.valid) {
-            badge = `<span class="tag warn-tag">格式不符</span>`;
+            statusBox = `<span class="tag warn-tag">格式不符</span>`;
           } else if (d.complete) {
-            badge = `<span class="tag ok">可用</span>`;
+            statusBox = `<span class="tag ok">可用</span>`;
           } else if (activeDownloadIds.has(d.id)) {
-            // A live download is in progress: the list's disk snapshot always
-            // lags the realtime panel, so show two competing percentages would
-            // confuse. Point users to the live panel instead.
-            badge = `<span class="tag warn">下载中…</span>`;
+            statusBox = `<span class="tag warn">下载中…</span>`;
           } else {
-            badge = `<span class="tag warn">未完成 ${d.progress.toFixed(1)}%</span>`;
+            statusBox = `<span class="tag warn">未完成</span>`;
+            progressBox = `<span class="tag progress">已完成 ${d.progress.toFixed(1)}%</span>`;
           }
+          const badge = statusBox + progressBox;
           const short = d.path.length > 60 ? '…' + d.path.slice(-57) : d.path;
           const sizeLine = d.complete
             ? `${d.sizeGb.toFixed(1)} GB`
@@ -268,6 +274,8 @@ function setupProgress(area, fill, text, options = {}) {
   }
   fill.style.width = '0%';
   text.dataset.lastProgress = '';
+  // Title carries only the clean model name; the percentage belongs in the
+  // badge (live session progress) so the two never mix into one confusing line.
   if (label && titleEl) titleEl.textContent = `正在下载：${label}`;
   text.textContent = '正在启动下载引擎...';
 
@@ -282,7 +290,7 @@ function setupProgress(area, fill, text, options = {}) {
       const conns = data.connections ? `${data.connections} 连接` : '';
       const engine = data.engine === 'aria2' ? '⚡ aria2 加速' : 'HTTP';
       text.textContent = `${pct.toFixed(1)}% · ${fmtSize(data.downloaded)} / ${data.total ? fmtSize(data.total) : '?'} · ${speed} · ${conns} [${engine}]`;
-      if (badgeEl) { badgeEl.textContent = `${pct.toFixed(0)}%`; badgeEl.classList.add('active'); }
+      if (badgeEl) { badgeEl.textContent = `实时 ${pct.toFixed(1)}%`; badgeEl.classList.add('active'); }
     } else if (e === 'log') {
       if (data.line && text.dataset.lastProgress !== 'done') {
         text.textContent = data.line;
@@ -315,12 +323,21 @@ async function downloadEngine() {
 }
 
 async function downloadModel(variantId, btn) {
-  // Determine a readable label: from the dropdown, or the model row name, or id.
+  // Determine a clean label. NEVER scrape the row's DOM text here: it contains
+  // status badges like "未完成 98.7%", which would leak into the progress title
+  // and produce "正在下载：模型 未完成 98.7%" next to a different live badge %.
+  let label = '';
   const card = btn.closest('.model-card');
   const sel = card ? card.querySelector('.variant-select') : null;
-  const row = btn.closest('.model-found');
-  const rowName = row ? (row.querySelector('.list-item > div > div')?.textContent || '').trim() : '';
-  const label = sel ? sel.options[sel.selectedIndex].text : (rowName || variantId);
+  if (sel && sel.selectedIndex >= 0) {
+    label = sel.options[sel.selectedIndex].text.split(' — ')[0].trim();
+  }
+  if (!label) {
+    // Resume button: look up the variant/model name from the freshly loaded
+    // model list instead of the DOM text (which includes badges).
+    label = (window.__modelVariantLabels || {})[variantId]
+      || variantId.replace(/-/g, ' ');
+  }
   const handler = setupProgress($('modelProgress'), $('modelFill'), $('modelProgressText'), {
     panel: $('modelProgress'),
     titleEl: $('modelProgressTitle'),

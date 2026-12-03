@@ -74,6 +74,9 @@ h1 { font-size: 22px; font-weight: 600; margin-bottom: 8px; }
 .tag { padding: 4px 10px; background: var(--accent-soft); color: var(--accent); border-radius: 6px; font-size: 12px; }
 .tag.ok { background: #e1f5ee; color: #0f6e56; }
 .tag.warn { background: #faeeda; color: #854f0b; }
+/* Progress percentage is a separate, neutral box next to the status box. */
+.tag.progress { background: #e6f1fb; color: #185fa5; margin-left: 6px; }
+.tag.badge-pct { background: #e6f1fb; color: #185fa5; }
 .mini-progress {
   margin-top: 6px; height: 5px; background: var(--border);
   border-radius: 3px; overflow: hidden; max-width: 260px;
