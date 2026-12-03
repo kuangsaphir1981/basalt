@@ -711,7 +711,8 @@ async function runProbe() {
     } else if (err) {
       $('probeTag').textContent = '失败';
       $('probeTag').className = 'tag warn';
-      logEl.textContent += '\n✗ ' + (err.message || err) + '\n';
+      logEl.textContent += '\n✗ ' + (err.message || err) + '\n' +
+        '提示：probe 会独占显卡和大量内存，请先停止所有 Basalt 服务/引擎进程再重试。\n';
     }
   };
 

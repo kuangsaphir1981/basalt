@@ -93,13 +93,27 @@ pub async fn run_probe(
                 let _ = on_event.send(TuneEvent::Log { line });
             }
         }
-        let _ = child.wait();
+        let status = child.wait().ok();
         let text = all.join("\n");
         let unsupported = text.contains("has no probe") || text.contains("no probe");
-        let _ = on_event.send(TuneEvent::Done {
-            text: text.clone(),
-            unsupported,
-        });
+        // A non-zero exit (or an explicit error line) is a real failure. The
+        // old code always emitted Done, so the UI showed "已完成" even when
+        // probe could not start or pin RAM. Unsupported models are a separate,
+        // expected outcome and should stay a Done event with a clear reason.
+        let failed = !unsupported
+            && (status.map(|s| !s.success()).unwrap_or(true) || text.contains("error:"));
+        if failed {
+            let message = format!(
+                "basalt-probe 运行失败。请确认没有其他 Basalt 引擎占用显卡/内存后重试。\n{}",
+                text
+            );
+            let _ = on_event.send(TuneEvent::Error { message });
+        } else {
+            let _ = on_event.send(TuneEvent::Done {
+                text: text.clone(),
+                unsupported,
+            });
+        }
         text
     });
 
