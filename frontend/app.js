@@ -1,5 +1,11 @@
 const { invoke, Channel } = window.__TAURI__.core;
 
+// Variant ids currently downloading. The downloaded-model list reads the file
+// on disk (a snapshot that lags the live progress events); knowing which one
+// is active lets us label it "下载中…" instead of showing two competing
+// percentages like "95.4%" vs "97%".
+const activeDownloadIds = new Set();
+
 function $(id) { return document.getElementById(id); }
 function toast(msg) {
   const t = $('toast');
@@ -193,6 +199,11 @@ async function refreshModels() {
             badge = `<span class="tag warn-tag">格式不符</span>`;
           } else if (d.complete) {
             badge = `<span class="tag ok">可用</span>`;
+          } else if (activeDownloadIds.has(d.id)) {
+            // A live download is in progress: the list's disk snapshot always
+            // lags the realtime panel, so show two competing percentages would
+            // confuse. Point users to the live panel instead.
+            badge = `<span class="tag warn">下载中…</span>`;
           } else {
             badge = `<span class="tag warn">未完成 ${d.progress.toFixed(1)}%</span>`;
           }
@@ -205,7 +216,9 @@ async function refreshModels() {
             ? `<button class="btn primary resume-model" data-variant="${d.resumeVariantId}" style="margin-left:6px">续传</button>` : '';
           const useBtn = d.complete
             ? `<button class="btn ghost use-model" data-path="${d.path}">选用</button>` : '';
-          const progressBar = (!d.complete && d.valid)
+          // During an active download the live panel owns the progress bar;
+          // the on-disk snapshot here lags behind and would look contradictory.
+          const progressBar = (!d.complete && d.valid && !activeDownloadIds.has(d.id))
             ? `<div class="mini-progress"><div class="mini-progress-fill" style="width:${d.progress.toFixed(1)}%"></div></div>` : '';
           return `<div class="list-item model-found">
             <div>
@@ -315,11 +328,20 @@ async function downloadModel(variantId, btn) {
     label,
   });
   btn.disabled = true; btn.textContent = '下载中...';
+  activeDownloadIds.add(variantId);
+  // Refresh the on-disk snapshot occasionally so completed/renamed files show
+  // up without waiting for the whole download to finish. The badge for the
+  // active file stays "下载中…" so the two views never contradict each other.
+  const refreshTimer = setInterval(() => refreshModels(), 5000);
   try {
     await invoke('download_model', { variantId, onEvent: handler });
     toast('模型下载完成');
-    refreshModels();
   } catch (e) { toast('下载失败: ' + e); $('modelProgressBadge').textContent = '失败'; $('modelProgressText').textContent = '✗ ' + e; btn.disabled = false; btn.textContent = '下载'; }
+  finally {
+    clearInterval(refreshTimer);
+    activeDownloadIds.delete(variantId);
+    refreshModels();
+  }
 }
 
 async function refreshGguf() {
@@ -960,7 +982,6 @@ $('btnStart').addEventListener('click', startEngine);
 $('btnStop').addEventListener('click', stopEngine);
 $('btnRefreshLog').addEventListener('click', refreshLog);
 $('btnOpenWeb').addEventListener('click', openWeb);
-$('btnOpenWebApi').addEventListener('click', openWeb);
 $('btnApiCheck').addEventListener('click', () => refreshApi());
 $('btnApiTest').addEventListener('click', testApi);
 $('apiSessionId').addEventListener('input', () => { if (apiState) updateCurl(apiState); });
