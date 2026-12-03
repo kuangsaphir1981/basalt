@@ -97,6 +97,7 @@ jobs:
           releaseDraft: false
           prerelease: true
           args: ""
+          releaseAssetNamePattern: "BasaltDesktop_[version][_setup][ext]"
 
       - name: Rename artifacts + generate checksums
         shell: pwsh
@@ -105,14 +106,19 @@ jobs:
           $dist = "dist"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
+          # NSIS installer: prefer the bundle/nsis output path, fall back to a recursive search.
           $setup = Get-ChildItem -Recurse "src-tauri/target" -Filter "Basalt Desktop_*_x64-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          $portable = Get-ChildItem -Recurse "src-tauri/target" -Filter "basalt-desktop.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          # Portable exe: prefer the canonical release/basalt-desktop.exe, fall back to recursive search.
+          $portable = "src-tauri/target/release/basalt-desktop.exe"
+          if (-not (Test-Path $portable)) {
+            $portable = (Get-ChildItem -Recurse "src-tauri/target" -Filter "basalt-desktop.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
 
           if (-not $setup) { Write-Error "NSIS installer not found under src-tauri/target"; exit 1 }
-          if (-not $portable) { Write-Error "Portable exe not found under src-tauri/target"; exit 1 }
+          if (-not $portable -or -not (Test-Path $portable)) { Write-Error "Portable exe not found under src-tauri/target"; exit 1 }
 
           Copy-Item $setup.FullName "$dist/BasaltDesktop_${version}_setup.exe" -Force
-          Copy-Item $portable.FullName "$dist/BasaltDesktop_${version}_portable.exe" -Force
+          Copy-Item $portable "$dist/BasaltDesktop_${version}_portable.exe" -Force
 
           $lines = @()
           foreach ($name in @("BasaltDesktop_${version}_setup.exe",
@@ -123,17 +129,16 @@ jobs:
           Set-Content -LiteralPath "$dist/SHA256SUMS_${version}.txt" -Value $lines -Encoding utf8
           Get-Content "$dist/SHA256SUMS_${version}.txt"
 
-      - name: Upload checksums to release
+      - name: Upload portable exe + checksums
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.ref_name }}"
           VERSION="${{ steps.tag.outputs.version }}"
-          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null)
-          if ! echo "$ASSETS" | grep -q "SHA256SUMS_${VERSION}.txt"; then
-            gh release upload "$TAG" "dist/SHA256SUMS_${VERSION}.txt" --clobber
-            echo "Uploaded SHA256SUMS_${VERSION}.txt"
-          else
-            echo "SHA256SUMS_${VERSION}.txt already present, skipping upload"
-          fi
+          # The NSIS installer (BasaltDesktop_<version>_setup.exe) was already uploaded
+          # by tauri-action. Upload the remaining artifacts (portable exe + checksums).
+          gh release upload "$TAG" "dist/BasaltDesktop_${VERSION}_portable.exe" "dist/SHA256SUMS_${VERSION}.txt" --clobber
+          echo "Uploaded:"
+          echo "  BasaltDesktop_${VERSION}_portable.exe"
+          echo "  SHA256SUMS_${VERSION}.txt"
