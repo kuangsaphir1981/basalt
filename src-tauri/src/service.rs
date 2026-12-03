@@ -390,6 +390,25 @@ pub(crate) fn cleanup_for_exit(state: &AppState) {
             let _ = child.wait();
         }
     }
+    // Kill an in-flight aria2 download by PID. Dropping the Child alone does
+    // not terminate the OS process; an orphan aria2 writing with -c while the
+    // next session starts a second writer is what corrupts model files.
+    if let Ok(mut guard) = state.download_process.lock() {
+        if let Some(pid) = guard.take() {
+            #[cfg(windows)]
+            {
+                let mut cmd = std::process::Command::new("taskkill");
+                crate::process_util::no_window(&mut cmd);
+                let _ = cmd.args(["/PID", &pid.to_string(), "/F"]).output();
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = std::process::Command::new("kill")
+                    .arg(pid.to_string())
+                    .output();
+            }
+        }
+    }
     #[cfg(windows)]
     {
         if let Ok(Some(config)) = read_config(state) {

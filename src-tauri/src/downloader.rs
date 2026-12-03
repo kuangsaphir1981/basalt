@@ -131,6 +131,110 @@ fn parse_progress(line: &str) -> Option<(u64, u64, u32, u64)> {
     Some((downloaded, total, connections, speed))
 }
 
+/// Sampling-based integrity preflight for an existing partial/complete file.
+///
+/// A file that has been corrupted by concurrent writers typically contains
+/// long runs of 0x00 holes (aria2 `--file-allocation=none` never wrote those
+/// byte ranges). We sample a handful of 64 KiB windows spread across the file;
+/// if a suspicious number of them are entirely zero the file is considered
+/// unusable and the caller must NOT resume on top of it.
+///
+/// Returns (is_suspicious, sample_count). An empty/short file is not flagged
+/// here — that is a normal fresh download.
+pub(crate) fn detect_zero_holes(target: &Path) -> (bool, usize) {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = match std::fs::metadata(target) {
+        Ok(m) => m.len(),
+        Err(_) => return (false, 0),
+    };
+    // Only inspect files that look like a real partial (>= 8 MiB). Small files
+    // are either fresh downloads or unrelated junk.
+    if len < 8 * 1024 * 1024 {
+        return (false, 0);
+    }
+    let mut file = match std::fs::File::open(target) {
+        Ok(f) => f,
+        Err(_) => return (false, 0),
+    };
+    const SAMPLES: usize = 24;
+    const WINDOW: usize = 64 * 1024;
+    let step = len / (SAMPLES as u64 + 1);
+    if step == 0 {
+        return (false, 0);
+    }
+    let mut zero = 0usize;
+    for i in 1..=SAMPLES {
+        let off = step * i as u64;
+        if file.seek(SeekFrom::Start(off)).is_err() {
+            break;
+        }
+        let mut buf = vec![0u8; WINDOW];
+        let n = file.read(&mut buf).unwrap_or(0);
+        if n == WINDOW && buf.iter().all(|&b| b == 0) {
+            zero += 1;
+        }
+    }
+    // Legitimate model packs have essentially no all-zero 64 KiB windows.
+    // More than ~1/3 strongly indicates torn/corrupted data.
+    (zero * 3 > SAMPLES, SAMPLES)
+}
+
+/// Preflight before spawning aria2:
+///  1. Kill any stale/orphan aria2 writing this same file.
+///  2. Reject duplicate downloads within this app process.
+///  3. Refuse to resume on top of a corrupted (hole-ridden) file.
+/// Returns the file name on success (used later to clear the active lock).
+fn preflight_download(
+    state: &AppState,
+    target: &Path,
+    on_event: &Channel<FetchEvent>,
+) -> Result<String, String> {
+    let filename = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "无效的文件名".to_string())?
+        .to_string();
+
+    // Duplicate download guard (same app process).
+    {
+        let mut active = state.active_download.lock().map_err(|e| e.to_string())?;
+        if active.as_deref() == Some(filename.as_str()) {
+            return Err(format!("「{}」正在下载中，请勿重复点击", filename));
+        }
+    }
+
+    // Kill orphan aria2 processes from a previous/crashed session that target
+    // the same file. Without this, -c resume from two writers corrupts data.
+    let killed = crate::process_util::kill_stale_aria2_for(&filename);
+    if killed > 0 {
+        let _ = on_event.send(FetchEvent::Log {
+            line: format!("已清理 {} 个残留下载进程，避免并发写坏文件", killed),
+        });
+    }
+
+    // Refuse to RESUME on a file that is already at/over its declared size but
+    // is riddled with holes. In-progress files are intentionally sparse
+    // (`--file-allocation=none`), so we only inspect files whose size has
+    // reached the BASALTMF header's declared total — those should be complete
+    // and fully written. Checking a still-growing file would produce false
+    // positives (its unwritten ranges are legitimately zero).
+    if target.exists() {
+        let actual = std::fs::metadata(target).map(|m| m.len()).unwrap_or(0);
+        let (_valid, declared) = crate::models::read_basalt_header(target);
+        if declared > 0 && actual >= declared {
+            let (suspicious, samples) = detect_zero_holes(target);
+            if suspicious {
+                return Err(format!(
+                    "检测到「{}」存在损坏（{} 个采样点全为空洞）。为避免继续使用坏数据，请删除该文件后重新下载。",
+                    filename, samples
+                ));
+            }
+        }
+    }
+
+    Ok(filename)
+}
+
 /// Download via aria2 with 16 connections and resume support.
 async fn download_with_aria2(
     state: &AppState,
@@ -182,6 +286,12 @@ async fn download_with_aria2(
         .spawn()
         .map_err(|e| format!("启动 aria2 失败: {}", e))?;
 
+    // Register the PID so an abrupt app exit can kill it (no orphan writer).
+    let child_id = child.id();
+    if let Ok(mut p) = state.download_process.lock() {
+        *p = Some(child_id);
+    }
+
     let stdout = child.stdout.take();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let tx_out = tx.clone();
@@ -232,11 +342,24 @@ async fn download_with_aria2(
     }
 
     let status = child.wait().map_err(|e| e.to_string())?;
+    // aria2 has exited; clear the registered PID so exit cleanup won't kill an
+    // unrelated process that later reuses the number.
+    if let Ok(mut p) = state.download_process.lock() {
+        if *p == Some(child_id) {
+            *p = None;
+        }
+    }
     if !status.success() {
         return Err(format!("aria2 下载失败，退出码: {}", status));
     }
     if !target.exists() {
         return Err("下载完成但文件不存在".to_string());
+    }
+    // Final integrity check: refuse to report success if the result is riddled
+    // with 0x00 holes (the signature of concurrent-writer corruption).
+    let (suspicious, _) = detect_zero_holes(target);
+    if suspicious {
+        return Err("下载完成后校验失败：文件存在大量空洞，可能被并发写入损坏，请删除后重试".to_string());
     }
     Ok(())
 }
@@ -317,23 +440,37 @@ async fn fetch_file_inner(
     on_event: &Channel<FetchEvent>,
     emit_done: bool,
 ) -> Result<(), String> {
-    // Try aria2 first; fall back to reqwest if anything fails.
-    match download_with_aria2(state, url, target, on_event).await {
-        Ok(()) => {
-            if emit_done {
-                let _ = on_event.send(FetchEvent::Done {
-                    path: target.to_string_lossy().to_string(),
+    // Preflight: kill orphan writers, reject duplicates and corrupted files.
+    // A preflight failure is fatal — we must NOT fall back to reqwest, because
+    // appending to a corrupted file would make things worse.
+    let filename = preflight_download(state, target, on_event)?;
+
+    let result = async {
+        // Try aria2 first; fall back to reqwest if anything fails.
+        match download_with_aria2(state, url, target, on_event).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                // Integrity failures must never be papered over by a fallback.
+                if e.contains("空洞") || e.contains("校验失败") {
+                    return Err(e);
+                }
+                let _ = on_event.send(FetchEvent::Log {
+                    line: format!("aria2 失败({})，回退到内置下载", e),
                 });
+                download_with_reqwest(url, target, on_event).await
             }
-            return Ok(());
-        }
-        Err(e) => {
-            let _ = on_event.send(FetchEvent::Log {
-                line: format!("aria2 失败({})，回退到内置下载", e),
-            });
         }
     }
-    download_with_reqwest(url, target, on_event).await?;
+    .await;
+
+    // Clear the active-download guard on every exit path.
+    if let Ok(mut active) = state.active_download.lock() {
+        if active.as_deref() == Some(filename.as_str()) {
+            *active = None;
+        }
+    }
+
+    result?;
     if emit_done {
         let _ = on_event.send(FetchEvent::Done {
             path: target.to_string_lossy().to_string(),
@@ -363,5 +500,31 @@ mod tests {
             assert_eq!(got.2, ecn, "connections");
             assert_eq!(got.3, espeed * mb as u64, "speed");
         }
+    }
+
+    #[test]
+    fn test_detect_zero_holes() {
+        let dir = std::env::temp_dir().join("basalt_hole_test");
+        let _ = std::fs::create_dir_all(&dir);
+
+        // A healthy file (all non-zero) must NOT be flagged.
+        let good = dir.join("good.bin");
+        let data = vec![0xABu8; 9 * 1024 * 1024];
+        std::fs::write(&good, &data).unwrap();
+        assert_eq!(detect_zero_holes(&good).0, false, "healthy file flagged");
+
+        // A torn file (entirely zeroed) MUST be flagged. Real corruption from
+        // concurrent writers produces large 0x00 runs, so an all-zero file is
+        // the faithful test fixture for that signature.
+        let bad = dir.join("bad.bin");
+        std::fs::write(&bad, vec![0u8; 9 * 1024 * 1024]).unwrap();
+        assert_eq!(detect_zero_holes(&bad).0, true, "torn file not flagged");
+
+        // A small fresh file must NOT be flagged (normal new download).
+        let small = dir.join("small.bin");
+        std::fs::write(&small, vec![0u8; 1024]).unwrap();
+        assert_eq!(detect_zero_holes(&small).0, false, "fresh file flagged");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

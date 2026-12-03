@@ -133,7 +133,7 @@ fn collect_basalt_files(dir: &std::path::Path, depth: usize, out: &mut Vec<std::
 
 /// Read the BASALTMF header. Returns (is_valid, declared_total_size_bytes).
 /// Header layout: `<8sIIQ40s>` — magic(8), version(4), flags(4), total_size(8).
-fn read_basalt_header(path: &std::path::Path) -> (bool, u64) {
+pub(crate) fn read_basalt_header(path: &std::path::Path) -> (bool, u64) {
     use std::io::Read;
     let mut file = match std::fs::File::open(path) {
         Ok(f) => f,
@@ -191,16 +191,28 @@ pub async fn list_downloaded_models(state: State<'_, AppState>) -> Result<Vec<Do
         let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         let (valid, declared) = read_basalt_header(&path);
 
-        // Determine completeness: file size must reach the header's declared size.
-        // A header can be present on a partially downloaded file (aria2 writes
-        // it first), so magic alone is NOT proof the model is usable.
+        // Determine completeness: file size must reach the header's declared
+        // size AND the data must not be torn. A header can be present on a
+        // partially downloaded file (aria2 writes it first), so magic alone is
+        // NOT proof the model is usable.
+        //
+        // Never use the presence of the `.aria2` control file as a completeness
+        // signal: concurrent writers overwrite the same control file and can
+        // delete it while leaving long 0x00 holes in the data.
+        //
+        // Only sample for holes on files that already look COMPLETE. An in-
+        // flight aria2 download is sparse (`--file-allocation=none`) and would
+        // be falsely flagged while its unwritten ranges are still zero.
         let (complete, progress) = if declared == 0 {
-            // Unknown declared size: fall back to aria2 control file presence.
             let aria2 = std::path::PathBuf::from(format!("{}.aria2", path.display()));
-            (valid && !aria2.exists(), if valid { 100.0 } else { 0.0 })
+            let looks_done = valid && !aria2.exists();
+            let suspicious = looks_done && crate::downloader::detect_zero_holes(&path).0;
+            (looks_done && !suspicious, if valid { 100.0 } else { 0.0 })
         } else {
             let p = (actual_bytes as f64 / declared as f64 * 100.0).min(100.0);
-            (valid && actual_bytes >= declared, p)
+            let size_ok = actual_bytes >= declared;
+            let suspicious = size_ok && crate::downloader::detect_zero_holes(&path).0;
+            (valid && size_ok && !suspicious, p)
         };
 
         // Find matching preset by exact variant filename first, then by repo prefix.
