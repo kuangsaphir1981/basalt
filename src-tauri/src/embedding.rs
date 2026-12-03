@@ -22,20 +22,37 @@ const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_MODEL: &str = "all-MiniLM-L6-v2";
 
 fn sidecar_script_path(data_dir: &PathBuf) -> PathBuf {
-    let mut p = data_dir.join("scripts");
-    p.push("embedding_sidecar.py");
-    if p.exists() {
-        return p;
-    }
+    // Check all possible locations where the embedded script may reside:
+    // 1. <data_dir>/resources/embedding_sidecar.py  (Tauri bundled via resources/)
+    // 2. <data_dir>/scripts/embedding_sidecar.py    (development)
+    // 3. <exe_dir>/resources/embedding_sidecar.py   (production installed)
+    // 4. <exe_dir>/scripts/embedding_sidecar.py     (portable)
+    let candidates: Vec<PathBuf> = vec![
+        data_dir.join("resources").join("embedding_sidecar.py"),
+        data_dir.join("scripts").join("embedding_sidecar.py"),
+        data_dir.join("embedding_sidecar.py"),
+    ];
     if let Ok(exe) = std::env::current_exe() {
-        let mut d = exe.parent().unwrap_or(&exe).to_path_buf();
-        d.push("scripts");
-        d.push("embedding_sidecar.py");
-        if d.exists() {
-            return d;
+        let exe_dir = exe.parent().unwrap_or(&exe).to_path_buf();
+        let mut exe_candidates = vec![
+            exe_dir.join("resources").join("embedding_sidecar.py"),
+            exe_dir.join("scripts").join("embedding_sidecar.py"),
+        ];
+        exe_candidates.extend(candidates.iter().cloned());
+        for p in exe_candidates {
+            if p.exists() {
+                return p;
+            }
+        }
+    } else {
+        for p in &candidates {
+            if p.exists() {
+                return p.clone();
+            }
         }
     }
-    data_dir.join("embedding_sidecar.py")
+    // Return first candidate so we get a meaningful "not found" error
+    candidates[0].clone()
 }
 
 fn read_persisted_model(data_dir: &PathBuf) -> String {
