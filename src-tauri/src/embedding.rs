@@ -3,7 +3,7 @@ use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use tauri::State;
+use tauri::{Manager, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,17 +21,24 @@ const DEFAULT_PORT: u16 = 6001;
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_MODEL: &str = "all-MiniLM-L6-v2";
 
-fn sidecar_script_path(data_dir: &PathBuf) -> PathBuf {
+fn sidecar_script_path(app_handle: &tauri::AppHandle, data_dir: &PathBuf) -> PathBuf {
     // Check all possible locations where the embedded script may reside:
-    // 1. <data_dir>/resources/embedding_sidecar.py  (Tauri bundled via resources/)
-    // 2. <data_dir>/scripts/embedding_sidecar.py    (development)
-    // 3. <exe_dir>/resources/embedding_sidecar.py   (production installed)
-    // 4. <exe_dir>/scripts/embedding_sidecar.py     (portable)
-    let candidates: Vec<PathBuf> = vec![
+    // 1. <resource_dir>/embedding_sidecar.py  (Tauri bundled via resources/ in tauri.conf.json)
+    // 2. <data_dir>/resources/embedding_sidecar.py  (Tauri extracted resources)
+    // 3. <data_dir>/scripts/embedding_sidecar.py    (development)
+    // 4. <exe_dir>/resources/embedding_sidecar.py   (production installed)
+    // 5. <exe_dir>/scripts/embedding_sidecar.py     (portable)
+    let mut candidates: Vec<PathBuf> = vec![
         data_dir.join("resources").join("embedding_sidecar.py"),
         data_dir.join("scripts").join("embedding_sidecar.py"),
         data_dir.join("embedding_sidecar.py"),
     ];
+    
+    // Add Tauri resource directory if available
+    if let Ok(res_dir) = app_handle.path().resource_dir() {
+        candidates.insert(0, res_dir.join("embedding_sidecar.py"));
+    }
+    
     if let Ok(exe) = std::env::current_exe() {
         let exe_dir = exe.parent().unwrap_or(&exe).to_path_buf();
         let mut exe_candidates = vec![
@@ -71,6 +78,7 @@ fn read_persisted_model(data_dir: &PathBuf) -> String {
 
 #[tauri::command]
 pub async fn start_embedding_sidecar(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     model_id: Option<String>,
     _download: Option<bool>,
@@ -90,7 +98,7 @@ pub async fn start_embedding_sidecar(
 
     let port = *state.embedding_port.lock().map_err(|e| e.to_string())?;
 
-    let script = sidecar_script_path(&state.data_dir);
+    let script = sidecar_script_path(&app, &state.data_dir);
     if !script.exists() {
         return Err(format!("找不到 sidecar 脚本: {}", script.display()));
     }
@@ -223,11 +231,12 @@ pub async fn get_embedding_status(state: State<'_, AppState>) -> Result<Embeddin
 
 #[tauri::command]
 pub async fn reload_embedding_model(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     model_id: String,
 ) -> Result<String, String> {
     let _ = stop_embedding_sidecar(state.clone()).await;
     let _ = tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    let result = start_embedding_sidecar(state, Some(model_id.clone()), Some(true)).await;
+    let result = start_embedding_sidecar(app, state, Some(model_id.clone()), Some(true)).await;
     result.map(|_| format!("已切换到模型: {}", model_id))
 }
