@@ -1,16 +1,19 @@
 mod api;
 mod api_key;
+mod bench;
 mod converter;
 mod downloader;
 mod engine;
 mod embedding;
 mod environment;
 mod gpu;
+mod image_gen;
 mod models;
 mod process_util;
 mod service;
 mod settings;
 mod state;
+mod suggest;
 mod tuning;
 mod update;
 mod webproxy;
@@ -41,6 +44,8 @@ pub fn run() {
             api_key::set_api_key,
             api_key::remove_api_key,
             tuning::run_probe,
+            bench::run_bench_scan,
+            suggest::suggest_tuning,
             gpu::check_environment,
             engine::download_engine,
             engine::list_installed_engines,
@@ -70,6 +75,15 @@ pub fn run() {
             embedding::get_embedding_status,
             embedding::reload_embedding_model,
             embedding::test_embedding,
+            image_gen::detect_image_gen_env,
+            image_gen::start_image_gen,
+            image_gen::stop_image_gen,
+            image_gen::get_image_gen_status,
+            image_gen::list_image_models,
+            image_gen::generate_image,
+            image_gen::get_image_gen_image_data,
+            image_gen::cancel_image_gen,
+            image_gen::get_image_gen_image_path,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -11,6 +11,27 @@ pub struct ModelVariant {
     pub file: String,
     pub size_gb: f64,
     pub note: String,
+    /// Minimum VRAM in GiB this pack needs on a single card (dense weights +
+    /// KV + reserve headroom). MoE experts may spill to RAM, dense weights
+    /// cannot. The UI compares this against the detected GPU and marks the
+    /// variant "cannot run here" BEFORE a multi-GB download is started.
+    pub min_vram_gb: f64,
+    /// Set when the pack is fundamentally unusable on this machine regardless
+    /// of context (dense weights exceed card VRAM, or unsupported runtime).
+    pub incompatible_reason: Option<String>,
+}
+
+/// Default variant: no hard minimum VRAM is declared. The app targets a
+/// 16 GiB card, and official docs confirm the common packs run on 16GB cards
+/// (Qwen3.8-27B 16.0 GiB on card; Inkling 1,100 MiB experts in RAM;
+/// Gemma-4 26B/12B). Only packs whose dense weights provably exceed a 16GB
+/// card declare a minimum below.
+fn variant(id: &str, label: &str, file: &str, size_gb: f64, note: &str) -> ModelVariant {
+    ModelVariant {
+        id: id.into(), label: label.into(), file: file.into(), size_gb, note: note.into(),
+        min_vram_gb: 0.0,
+        incompatible_reason: None,
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,14 +55,11 @@ pub fn model_presets() -> Vec<ModelPreset> {
             name: "Qwen3.8-27B".into(),
             repo: "jesdga/Qwen3.8-27B-Basalt".into(),
             context: "262K".into(),
-            vram_hint: "约 24GB 显存 / 大内存".into(),
-            variants: vec![ModelVariant {
-                id: "qwen38-27b-quasar".into(),
-                label: "QUASAR NVFP4".into(),
-                file: "Qwen3.8-27B-QUASAR-NVFP4.basalt".into(),
-                size_gb: 21.2,
-                note: "体积小、易下载，推荐 16GB 显存起步".into(),
-            }],
+            vram_hint: "官方 16GB 卡可跑（全权重 16.0 GiB）".into(),
+            variants: vec![variant(
+                "qwen38-27b-quasar", "QUASAR NVFP4", "Qwen3.8-27B-QUASAR-NVFP4.basalt", 21.2,
+                "✅ 官方 16GB 卡可跑：dense 全量 14.0 GiB（无 drafter）/ 16.0 GiB（有 drafter），embedding 留 RAM；用 nvfp4 最省",
+            )],
         },
         ModelPreset {
             id: "inkling2-mini".into(),
@@ -49,13 +67,10 @@ pub fn model_presets() -> Vec<ModelPreset> {
             repo: "jesdga/Inkling-2-Mini-Basalt".into(),
             context: "1M".into(),
             vram_hint: "16GB+ 显存".into(),
-            variants: vec![ModelVariant {
-                id: "inkling2-nvfp4-mx8".into(),
-                label: "NVFP4 MX8".into(),
-                file: "Inkling-2-Mini-NVFP4-MX8.basalt".into(),
-                size_gb: 19.6,
-                note: "超长上下文，20GB 即可".into(),
-            }],
+            variants: vec![variant(
+                "inkling2-nvfp4-mx8", "NVFP4 MX8", "Inkling-2-Mini-NVFP4-MX8.basalt", 19.6,
+                "✅ 本机实测最快：nvfp4 + 131072 + ec1600 + vr300（95.9 tok/s）",
+            )],
         },
         ModelPreset {
             id: "qwen38-flash-next".into(),
@@ -64,11 +79,11 @@ pub fn model_presets() -> Vec<ModelPreset> {
             context: "262K".into(),
             vram_hint: "16GB+ 显存，专家层在内存".into(),
             variants: vec![
-                ModelVariant { id: "fn-iq1s".into(), label: "UD-IQ1_S（最小）".into(), file: "Qwen3.8-FN-UD-IQ1_S.basalt".into(), size_gb: 70.4, note: "最小体积，精度较低".into() },
-                ModelVariant { id: "fn-iq1m".into(), label: "UD-IQ1_M".into(), file: "Qwen3.8-FN-UD-IQ1_M.basalt".into(), size_gb: 72.0, note: "平衡体积与质量".into() },
-                ModelVariant { id: "fn-iq2xs".into(), label: "UD-IQ2_XS".into(), file: "Qwen3.8-FN-UD-IQ2_XS.basalt".into(), size_gb: 79.9, note: "中等质量".into() },
-                ModelVariant { id: "fn-dq6k".into(), label: "NVFP4-DQ6_K（官方推荐）".into(), file: "Qwen3.8-FN-NVFP4-DQ6_K.basalt".into(), size_gb: 131.7, note: "README 示例用的官方包".into() },
-                ModelVariant { id: "fn-q80".into(), label: "Q8_0（最高质量）".into(), file: "Qwen3.8-FN-Q8_0.basalt".into(), size_gb: 192.2, note: "最大，需海量磁盘".into() },
+                variant("fn-iq1s", "UD-IQ1_S（最小）", "Qwen3.8-FN-UD-IQ1_S.basalt", 70.4, "最小体积，精度较低；MoE 专家可放内存，16GB 卡可跑"),
+                variant("fn-iq1m", "UD-IQ1_M", "Qwen3.8-FN-UD-IQ1_M.basalt", 72.0, "平衡体积与质量"),
+                variant("fn-iq2xs", "UD-IQ2_XS", "Qwen3.8-FN-UD-IQ2_XS.basalt", 79.9, "中等质量"),
+                variant("fn-dq6k", "NVFP4-DQ6_K（官方推荐）", "Qwen3.8-FN-NVFP4-DQ6_K.basalt", 131.7, "README 示例用的官方包；支持 k8v4/k8v5 快速 KV"),
+                variant("fn-q80", "Q8_0（最高质量）", "Qwen3.8-FN-Q8_0.basalt", 192.2, "最大，需海量磁盘"),
             ],
         },
         ModelPreset {
@@ -78,9 +93,9 @@ pub fn model_presets() -> Vec<ModelPreset> {
             context: "1M".into(),
             vram_hint: "多卡或超大内存".into(),
             variants: vec![
-                ModelVariant { id: "ds-iq1m".into(), label: "UD-IQ1_M（最小）".into(), file: "DeepSeek-V4.1-Flash-1017-UD-IQ1_M.basalt".into(), size_gb: 260.0, note: "仍需 260GB 磁盘".into() },
-                ModelVariant { id: "ds-iq2xxs".into(), label: "UD-IQ2_XXS".into(), file: "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS.basalt".into(), size_gb: 285.5, note: "较大".into() },
-                ModelVariant { id: "ds-nvfp4".into(), label: "NVFP4（旗舰）".into(), file: "DeepSeek-V4.1-Flash-1017-NVFP4.basalt".into(), size_gb: 428.4, note: "428GB，需多卡".into() },
+                variant("ds-iq1m", "UD-IQ1_M（最小）", "DeepSeek-V4.1-Flash-1017-UD-IQ1_M.basalt", 260.0, "仍需 260GB 磁盘；专家可 spill 到内存"),
+                variant("ds-iq2xxs", "UD-IQ2_XXS", "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS.basalt", 285.5, "较大"),
+                variant("ds-nvfp4", "NVFP4（旗舰）", "DeepSeek-V4.1-Flash-1017-NVFP4.basalt", 428.4, "428GB，需多卡"),
             ],
         },
         // ---- Added 2026-12-04: the remaining 4 repos shown on the user's
@@ -90,9 +105,10 @@ pub fn model_presets() -> Vec<ModelPreset> {
             name: "Qwen3.6-35B-A3B".into(),
             repo: "jesdga/Qwen3.6-35B-A3B-Basalt".into(),
             context: "详见模型卡".into(),
-            vram_hint: "约 24GB 显存 / 大内存".into(),
+            vram_hint: "MoE，专家可放内存".into(),
             variants: vec![
-                ModelVariant { id: "qwen36-nvfp4".into(), label: "NVFP4".into(), file: "Qwen3.6-35B-A3B-NVFP4.basalt".into(), size_gb: 22.64, note: "22.64GB，MoE 稀疏激活".into() },
+                variant("qwen36-nvfp4", "NVFP4", "Qwen3.6-35B-A3B-NVFP4.basalt", 22.64,
+                    "22.64GB，MoE 稀疏激活；专家可 spill，16GB 卡可跑"),
             ],
         },
         ModelPreset {
@@ -100,11 +116,20 @@ pub fn model_presets() -> Vec<ModelPreset> {
             name: "Gemma 4".into(),
             repo: "jesdga/Gemma-4-Basalt".into(),
             context: "详见模型卡".into(),
-            vram_hint: "12B 约 16GB / 31B 约 32GB".into(),
+            vram_hint: "12B 官方支持 16GB 卡 / 26B-A4B 官方支持 16GB 卡 / 31B 需 32GB+ 卡".into(),
             variants: vec![
-                ModelVariant { id: "gemma4-12b-f8".into(), label: "12B-it-F8（最小）".into(), file: "Gemma-4-12B-it-F8.basalt".into(), size_gb: 14.39, note: "14.39GB，单卡 16GB 可跑".into() },
-                ModelVariant { id: "gemma4-26b-nvfp4".into(), label: "26B-A4B-it NVFP4-F8".into(), file: "Gemma-4-26B-A4B-it-NVFP4-F8.basalt".into(), size_gb: 18.43, note: "18.43GB，MoE 稀疏激活".into() },
-                ModelVariant { id: "gemma4-31b-nvfp4".into(), label: "31B-it NVFP4-F8（最大）".into(), file: "Gemma-4-31B-it-NVFP4-F8.basalt".into(), size_gb: 26.13, note: "26.13GB，需 32GB 显存/内存".into() },
+                variant("gemma4-12b-f8", "12B-it-F8（最小）", "Gemma-4-12B-it-F8.basalt", 14.39,
+                    "✅ 14.39GB，dense 12B 可装进 16GB 卡（fp8 KV）"),
+                variant("gemma4-26b-nvfp4", "26B-A4B-it NVFP4-F8", "Gemma-4-26B-A4B-it-NVFP4-F8.basalt", 18.43,
+                    "✅ 18.43GB，MoE 稀疏激活，16GB 卡可跑（fp8 下 83/128 专家在卡上）"),
+                ModelVariant {
+                    min_vram_gb: 28.0, // 24.3 GiB dense weights + KV + reserve headroom
+                    incompatible_reason: Some(
+                        "⛔ 本机无法运行：24.3 GiB dense 权重必须整份放进显存，MoE 专家能卸载到内存但 dense 权重不能。16GB 卡实测 16 种参数组合全部被引擎拒绝（needs 2876 MiB, 0 MiB free），需 32GB+ 卡。请勿下载这 26 GB——改选 26B-A4B（MoE）或 12B。".into()
+                    ),
+                    ..variant("gemma4-31b-nvfp4", "31B-it NVFP4-F8（最大）", "Gemma-4-31B-it-NVFP4-F8.basalt", 26.13,
+                        "⛔ 16GB 卡不可运行（需 32GB+），下载前请看清不兼容提示")
+                },
             ],
         },
         ModelPreset {
@@ -112,9 +137,10 @@ pub fn model_presets() -> Vec<ModelPreset> {
             name: "Hy4-flash".into(),
             repo: "jesdga/Hy4-flash-Basalt".into(),
             context: "详见模型卡".into(),
-            vram_hint: "多卡 / 超大内存（单文件约 159GB）".into(),
+            vram_hint: "MoE 专家可 spill，需大内存".into(),
             variants: vec![
-                ModelVariant { id: "hy4-nvfp4".into(), label: "NVFP4".into(), file: "Hy4-flash-NVFP4.basalt".into(), size_gb: 158.75, note: "⚠ 158.75GB，下载前请确认磁盘空间".into() },
+                variant("hy4-nvfp4", "NVFP4", "Hy4-flash-NVFP4.basalt", 158.75,
+                    "⚠ 158.75GB，下载前请确认磁盘空间；MoE 专家可 spill，但越大越慢（本机仅 58% 下载完）"),
             ],
         },
         ModelPreset {
@@ -124,7 +150,11 @@ pub fn model_presets() -> Vec<ModelPreset> {
             context: "详见模型卡".into(),
             vram_hint: "需 NInfer 运行时".into(),
             variants: vec![
-                ModelVariant { id: "qwen38-quasar-ninfer".into(), label: "NInfer 包（19.62GB）".into(), file: "qwen3_8_27b_quasar.ninfer".into(), size_gb: 19.62, note: "⚠ NInfer 格式，非 .basalt；桌面版暂不能直接加载，仅供下载".into() },
+                ModelVariant {
+                    incompatible_reason: Some("⛔ NInfer 格式，非 .basalt；桌面版无法加载，下载也无用。".into()),
+                    ..variant("qwen38-quasar-ninfer", "NInfer 包（19.62GB）", "qwen3_8_27b_quasar.ninfer", 19.62,
+                        "⚠ NInfer 格式，非 .basalt；桌面版暂不能直接加载，仅供下载")
+                },
             ],
         },
     ]
@@ -154,6 +184,10 @@ pub struct DownloadedModel {
     pub resume_variant_id: Option<String>,
     /// Matched known preset id, if any.
     pub preset_id: Option<String>,
+    /// Hard incompatibility reason detected from the matched variant (e.g.
+    /// Gemma-4-31B dense weights > VRAM). Shown in the "downloaded" list so
+    /// the user knows a local file exists but cannot actually run here.
+    pub incompatible_reason: Option<String>,
 }
 
 /// Recursively collect .basalt files under a directory (max depth 6).
@@ -230,6 +264,9 @@ pub async fn list_downloaded_models(state: State<'_, AppState>) -> Result<Vec<Do
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     collect_basalt_files(&models_dir, 0, &mut files);
 
+    // Read VRAM once for the whole scan, so a downloaded pack that cannot run
+    // on this card can be flagged in the "已下载的模型" list too.
+    let vram_mib = crate::gpu::primary_vram_mib();
     let mut result: Vec<DownloadedModel> = Vec::new();
     for path in files {
         let actual_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -309,6 +346,32 @@ pub async fn list_downloaded_models(state: State<'_, AppState>) -> Result<Vec<Do
         });
         let name = matched.map(|p| p.name.clone()).unwrap_or_else(|| guess_name(&file_name));
 
+        // Hard incompatibility: explicit reason on the matched variant, or the
+        // variant's documented minimum VRAM exceeds this card. Runtime-based
+        // incompatibility (NInfer) is always shown; VRAM-based only when we
+        // could actually read the GPU.
+        let matched_variant = matched.and_then(|p| {
+            p.variants.iter().find(|v| v.file.eq_ignore_ascii_case(&file_name))
+        });
+        let incompatible_reason = matched_variant.and_then(|v| {
+            if let Some(reason) = &v.incompatible_reason {
+                return Some(reason.clone());
+            }
+            // No hard floor declared (0.0) => only the explicit reason above can
+            // mark a pack incompatible. A declared floor only trips when the GPU
+            // reports a VRAM below it.
+            if v.min_vram_gb <= 0.0 {
+                return None;
+            }
+            match vram_mib {
+                Some(got) if (got as f64 / 1024.0) < v.min_vram_gb => Some(format!(
+                    "⛔ 显存不足：该版本需要约 {:.0} GB 显存，本机只有 {:.0} GB；请勿期望能在本机运行。",
+                    v.min_vram_gb, got as f64 / 1024.0
+                )),
+                _ => None,
+            }
+        });
+
         result.push(DownloadedModel {
             id,
             name,
@@ -320,6 +383,7 @@ pub async fn list_downloaded_models(state: State<'_, AppState>) -> Result<Vec<Do
             progress,
             resume_variant_id,
             preset_id: matched.map(|p| p.id.clone()),
+            incompatible_reason,
         });
     }
 
@@ -349,4 +413,33 @@ pub async fn download_model(
     let target = models_dir.join(&file_name);
 
     fetch_file(&state, &url, &target, &on_event).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemma31_marked_incompatible_while_12b_and_26b_are_ok() {
+        let gemma = model_presets().into_iter().find(|p| p.id == "gemma4").unwrap();
+        let v31 = gemma.variants.iter().find(|v| v.id == "gemma4-31b-nvfp4").unwrap();
+        assert_eq!(v31.min_vram_gb, 28.0);
+        assert!(v31.incompatible_reason.as_ref().unwrap().contains("24.3"));
+        for id in ["gemma4-12b-f8", "gemma4-26b-nvfp4"] {
+            let v = gemma.variants.iter().find(|v| v.id == id).unwrap();
+            assert!(v.incompatible_reason.is_none(), "{} should be loadable", id);
+        }
+    }
+
+    #[test]
+    fn every_variant_has_unique_id() {
+        let mut ids = std::collections::HashSet::new();
+        for p in model_presets() {
+            for v in p.variants {
+                assert!(ids.insert(v.id.clone()), "duplicate variant id: {}", v.id);
+                // A declared minimum must be positive; 0.0 means "no hard floor".
+                assert!(v.min_vram_gb >= 0.0);
+            }
+        }
+    }
 }

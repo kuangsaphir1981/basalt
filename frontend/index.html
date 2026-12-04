@@ -40,6 +40,9 @@
       <button class="nav" data-page="embedding">
         <span class="nav-icon">◈</span> Embedding
       </button>
+      <button class="nav" data-page="imagegen">
+        <span class="nav-icon">✦</span> 文生图
+      </button>
       <button class="nav" data-page="logs">
         <span class="nav-icon">≡</span> 运行日志
       </button>
@@ -123,7 +126,7 @@
       <!-- 模型管理 -->
       <section class="page" id="page-models">
         <h1>模型管理</h1>
-        <p class="lead">选择一个模型下载。模型文件体积很大（20GB 起步），请确保磁盘空间充足。</p>
+        <p class="lead">选择一个模型下载。模型文件体积很大（20GB 起步），请确保磁盘空间充足。版本下拉会显示所需显存与下载体积；<strong>标注「⛔ 本机不可运行」的版本请勿下载</strong>（dense 权重超出本机显存，无解）。</p>
         <div class="progress-panel" id="modelProgress">
           <div class="progress-head">
             <span class="progress-title" id="modelProgressTitle">下载进度</span>
@@ -170,6 +173,57 @@
       <section class="page" id="page-control">
         <h1>启动控制</h1>
         <p class="lead">配置服务并一键启动。启动后会自动打开本地 Web 界面。</p>
+
+        <div class="card" id="recommendCard" style="margin-bottom:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">智能优化（按模型 + 本机显存）</div>
+              <div class="card-sub" id="recommendSub">即时推荐 = 按显存算出能启动的上下文；官方实测 = 可选的深度调优</div>
+            </div>
+            <span class="tag" id="recommendTag">—</span>
+          </div>
+          <div id="recommendBody" class="recommend-body">
+            <div class="field-hint">填写模型路径后，这里会显示推荐档位。</div>
+          </div>
+          <div class="card-actions" style="margin-top:12px">
+            <button class="btn primary" id="btnApplyRec">一键应用推荐</button>
+            <button class="btn ghost" id="btnRefreshRecommend">重新计算</button>
+          </div>
+
+          <details class="advanced-box" id="benchBox" style="margin-top:16px">
+            <summary>🏁 实测最快配置（basalt-bench）— 独占显卡 10-30 分钟，找真正最快的参数</summary>
+            <div style="margin-top:12px">
+              <div class="field-hint" style="margin-bottom:10px">
+                逐个实测 max-context / expert-cache / vram-reserve 组合的真实 decode 速度，按 conv tok/s 排名。<br>
+                与上方「按显存估算」不同，这是真实测量——但会独占显卡、每个配置需加载模型 1-3 分钟，请在执行前保存工作。
+              </div>
+              <div class="card-actions" style="margin-top:0">
+                <button class="btn ghost" id="btnRunBench">🏁 开始实测扫描</button>
+                <span class="tag" id="benchTag">未运行</span>
+              </div>
+              <pre id="benchLog" class="probe-log hidden"></pre>
+              <div id="benchResults" class="rec-notes hidden"></div>
+              <div class="card-actions" id="benchApplyRow" style="margin-top:10px;display:none">
+                <button class="btn primary" id="btnApplyBench">应用最快配置</button>
+              </div>
+            </div>
+          </details>
+
+          <details class="advanced-box" id="probeBox" style="margin-top:16px">
+            <summary>🔬 官方实测调优（basalt-probe）— 可选，需独占显卡 1-2 分钟</summary>
+            <div style="margin-top:12px">
+              <div class="field-hint" style="margin-bottom:10px">
+                部分模型（如 Inkling 2 Mini）官方不支持自动调优，结果会说明原因；推荐的档位在上面已即时算好，通常无需再跑实测。
+              </div>
+              <div class="card-actions" style="margin-top:0">
+                <button class="btn ghost" id="btnRunProbe">⚡ 运行官方实测</button>
+                <span class="tag" id="probeTag">未运行</span>
+              </div>
+              <pre id="probeLog" class="probe-log hidden"></pre>
+            </div>
+          </details>
+        </div>
+
         <div class="card">
           <div class="card-title">服务配置</div>
           <div class="form-grid">
@@ -188,15 +242,15 @@
             <div class="form-row">
               <label>对话上下文（max-context）</label>
               <select id="cfgContextMode">
-                <option value="auto" selected>自动（推荐 · 128K，适合 Agent 长对话）</option>
+                <option value="auto" selected>自动（按实测最快档推荐）</option>
                 <option value="manual">手动指定（高级）</option>
               </select>
-              <div class="field-hint" id="ctxAutoHint">自动模式：128K 上下文并自动裁剪过大的 max_tokens，兼容 WorkBuddy / Claude Code 等长时间 Agent 对话</div>
+              <div class="field-hint" id="ctxAutoHint">自动模式：按实测最快档（Inkling 131072 / ec1600 / vr300）推荐，并自动裁剪过大的 max_tokens；需要更长/更短上下文时手动切到手动档</div>
             </div>
             <div class="form-row" id="ctxManualRow" style="display:none">
               <label>上下文长度（tokens）</label>
               <input type="number" id="cfgMaxContext" value="131072" min="1024" step="1024" />
-              <div class="field-hint">范围 1024~1048576；越大占用内存越多，太小会让 Agent 报 400</div>
+              <div class="field-hint" id="ctxManualHint">范围 1024~模型文档上限（Inkling 1M）；本机显存最长可装 524288，但 decode 会慢近一倍，仅当 Agent 需要更长上下文时再切</div>
             </div>
             <div class="form-row">
               <label>GPU（显卡编号）</label>
@@ -218,13 +272,13 @@
               </div>
               <div class="form-row">
                 <label>显存内专家数（expert-cache）</label>
-                <input type="number" id="cfgExpertCache" value="1200" min="0" placeholder="留空=自动" />
-                <div class="field-hint" id="expertCacheHint">越小越多专家卸载到内存；16GB 卡通用默认 1200，Inkling 2 Mini 实测 1600 更快</div>
+                <input type="number" id="cfgExpertCache" value="1600" min="0" placeholder="留空=自动" />
+                <div class="field-hint" id="expertCacheHint">Inkling 本机实测 1600 最快（优于 1200）；越大越多专家在显存，越小越多卸载到内存；留空=引擎自动</div>
               </div>
               <div class="form-row">
                 <label>显存预留 MiB（vram-reserve）</label>
                 <input type="number" id="cfgVramReserve" value="300" min="256" placeholder="默认 700" />
-                <div class="field-hint">给 CUDA 内核留的空间，最小 256</div>
+                <div class="field-hint">给 CUDA 内核留的空间，最小 256；本机实测 300 MiB 优于 700（省显存又快）；留空=引擎默认 700 / Inkling 1 GiB</div>
               </div>
               <div class="form-row">
                 <label><input type="checkbox" id="cfgFitMaxTokens" checked style="width:auto;margin-right:6px" />自动裁剪过大的 max_tokens</label>
@@ -243,26 +297,10 @@
             </div>
           </details>
           <div class="card-actions">
-            <button class="btn ghost" id="btnLowVram">⚡ 16GB 显卡低显存预设</button>
             <button class="btn ghost" id="btnSaveConfig">保存配置</button>
             <button class="btn primary" id="btnStart">启动引擎</button>
             <button class="btn danger" id="btnStop">停止</button>
           </div>
-        </div>
-
-        <div class="card" style="margin-top:16px">
-          <div class="card-head">
-            <div>
-              <div class="card-title">一键性能调优（basalt-probe）</div>
-              <div class="card-sub">调用官方工具实测本机速度与参数建议，即点即用</div>
-            </div>
-            <span class="tag" id="probeTag">未运行</span>
-          </div>
-          <p style="font-size:12px;color:var(--muted);margin-bottom:12px">调优会独占显卡约 1-2 分钟，需先停止引擎。部分模型（如 Inkling 2 Mini）官方不支持自动调优，会在下方说明原因。</p>
-          <div class="card-actions">
-            <button class="btn primary" id="btnRunProbe">⚡ 一键优化本机参数</button>
-          </div>
-          <pre id="probeLog" class="probe-log hidden"></pre>
         </div>
 
         <div class="card" style="margin-top:16px">
@@ -516,6 +554,111 @@
           </div>
           <pre id="embTestResult" class="api-result">尚未测试</pre>
           <pre id="embTestVector" class="api-result hidden" style="word-break:break-all;max-height:120px;overflow-y:auto"></pre>
+        </div>
+      </section>
+
+      <!-- 文生图 -->
+      <section class="page" id="page-imagegen">
+        <h1>文生图</h1>
+        <p class="lead">本地扩散出图，支持多模型切换（FLUX 3 Image Klein / Qwen-Image 2512）+ Qwen3.5 中文提示词扩写。进度来自 ComfyUI WebSocket 的真实采样步数。</p>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">服务状态</div>
+              <div class="card-sub">ComfyUI 引擎 + Python 侧车 · 独立端口，不影响正在运行的 NV-AI</div>
+            </div>
+            <span class="tag" id="igStatusTag">未启动</span>
+          </div>
+          <div id="igEnvInfo" class="api-status">正在检测环境...</div>
+          <div class="kv-grid" style="margin-top:12px">
+            <div class="kv-label">当前模型</div>
+            <div class="kv-value" id="igCurrentModel">—</div>
+            <div class="kv-label">后端</div>
+            <div class="kv-value" id="igBackend">—</div>
+            <div class="kv-label">设备</div>
+            <div class="kv-value" id="igDevice">—</div>
+            <div class="kv-label">ComfyUI</div>
+            <div class="kv-value" id="igHealth">—</div>
+            <div class="kv-label">侧车</div>
+            <div class="kv-value" id="igSidecar">—</div>
+            <div class="kv-label">API 端点</div>
+            <div class="kv-value" id="igApiEndpoint">—</div>
+          </div>
+          <div class="card-actions" style="margin-top:14px">
+            <button class="btn primary" id="btnIgDetect">重新检测环境</button>
+            <button class="btn primary" id="btnIgStart">启动服务</button>
+            <button class="btn danger" id="btnIgStop">停止</button>
+            <button class="btn ghost" id="btnIgRefresh">刷新状态</button>
+          </div>
+          <div class="field-hint" id="igInstallHint" style="margin-top:10px"></div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">生成参数</div>
+              <div class="card-sub">支持中文提示词——开启扩写后由 Qwen3.5-9B 本地改写成完整英文 caption</div>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>出图模型</label>
+            <select id="igModel"></select>
+            <div class="field-hint" id="igModelDesc">选择模型后采样步数/CFG 会自动切换到该模型的推荐值。</div>
+          </div>
+          <div class="form-row">
+            <label>提示词</label>
+            <textarea id="igPrompt" rows="3" placeholder="例如：一只红色的狐狸坐在森林的岩石上，金色阳光，电影感">一只红色的狐狸坐在森林的岩石上，金色阳光，电影感</textarea>
+          </div>
+          <div class="form-row">
+            <label class="inline-check"><input type="checkbox" id="igExpand" checked /> 中文提示词扩写（Qwen3.5-9B，本地，约 20 秒）</label>
+            <div class="field-hint">关闭则把提示词原样交给 FLUX3；中文输入建议保持开启以获得最佳画质。</div>
+          </div>
+          <div class="form-row">
+            <label>负向提示词（可选）</label>
+            <input type="text" id="igNegative" value="" placeholder="blurry, low quality" />
+          </div>
+          <div class="form-row" style="flex-direction:row; gap:14px; flex-wrap:wrap">
+            <div style="flex:1; min-width:120px"><label>宽度</label><select id="igWidth"><option>768</option><option selected>1024</option><option>1344</option></select></div>
+            <div style="flex:1; min-width:120px"><label>高度</label><select id="igHeight"><option>768</option><option selected>1024</option><option>1344</option></select></div>
+            <div style="flex:1; min-width:120px"><label>采样步数</label><input type="number" id="igSteps" value="16" min="4" max="50" /></div>
+            <div style="flex:1; min-width:120px"><label>Seed（0=随机）</label><input type="number" id="igSeed" value="0" min="0" /></div>
+          </div>
+          <div class="card-actions">
+            <button class="btn primary" id="btnIgGenerate">生成图片</button>
+            <button class="btn danger" id="btnIgCancel" disabled>取消</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">生成进度</div>
+              <div class="card-sub">真实采样步数 · WebSocket 实时推送</div>
+            </div>
+            <span class="progress-badge" id="igProgressBadge">待机</span>
+          </div>
+          <div class="progress-panel" id="igProgressPanel" style="display:block">
+            <div class="progress-bar"><div class="progress-fill" id="igFill"></div></div>
+            <div class="progress-stats">
+              <div>阶段 <strong id="igPhaseStat">—</strong></div>
+              <div>采样步 <strong id="igStepStat">0 / 0</strong></div>
+              <div>进度 <strong id="igPctStat">0%</strong></div>
+            </div>
+            <div class="progress-text" id="igProgressText">尚未开始生成</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">生成结果</div>
+              <div class="card-sub">点击图片查看大图 · 扩写后的 caption 可复制复用</div>
+            </div>
+            <button class="btn ghost mini" id="btnIgCopyCaption">复制 Caption</button>
+          </div>
+          <div id="igGallery" class="ig-gallery"><div class="field-hint">生成后图片将显示在这里</div></div>
+          <pre id="igCaption" class="api-result" style="display:none;white-space:pre-wrap;word-break:break-all;max-height:150px;overflow-y:auto"></pre>
         </div>
       </section>
 

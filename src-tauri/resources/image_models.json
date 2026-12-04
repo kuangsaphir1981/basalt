@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "flux3-klein",
+      "name": "FLUX 3 Image Klein",
+      "shortName": "FLUX 3",
+      "description": "NVFP4 快速出图，16 步，擅长图像编辑与保持原图；BFL 许可，发布前需人工复核。",
+      "family": "flux3",
+      "defaults": { "steps": 16, "cfg": 1.0, "sampler": "euler", "scheduler": "simple" },
+      "components": {
+        "unet": "flux3-image-klein-nvfp4.safetensors",
+        "clip": "qwen3vl_4b_int8_convrot.safetensors",
+        "clipType": "flux3",
+        "vae": "flux2-vae.safetensors"
+      },
+      "latentNode": "EmptyFlux2LatentImage",
+      "supportsExpand": true,
+      "upsampler": "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors",
+      "defaultNegative": ""
+    },
+    {
+      "id": "qwen-image-2512",
+      "name": "Qwen-Image 2512",
+      "shortName": "Qwen-Image",
+      "description": "20B MMDiT，50 步，细节与文字排版更强；Apache-2.0 许可。",
+      "family": "qwen_image",
+      "defaults": { "steps": 50, "cfg": 4.0, "sampler": "euler", "scheduler": "simple", "shift": 3.1 },
+      "components": {
+        "unet": "qwen-image-2512-int8-tensorwise.safetensors",
+        "clip": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+        "clipType": "qwen_image",
+        "vae": "qwen_image_vae.safetensors"
+      },
+      "latentNode": "EmptySD3LatentImage",
+      "supportsExpand": true,
+      "upsampler": "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors",
+      "defaultNegative": "低分辨率，低画质，肢体畸形，手指畸形，画面过饱和，蜡像感，人脸无细节，过度光滑，画面具有AI感。构图混乱。文字模糊，扭曲。"
+    }
+  ]
+}

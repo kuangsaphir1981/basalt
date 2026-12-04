@@ -52,6 +52,14 @@ pub struct AppState {
     pub embedding_process: Mutex<Option<Child>>,
     /// Port the embedding sidecar listens on (defaults to 6001).
     pub embedding_port: Mutex<u16>,
+    /// PID/handle of the running ComfyUI process for text-to-image, if any.
+    pub image_gen_process: Mutex<Option<Child>>,
+    /// Port the ComfyUI backend listens on (defaults to 8188).
+    pub image_gen_port: Mutex<u16>,
+    /// Python sidecar that owns the FLUX3 workflow and WebSocket progress.
+    pub image_sidecar_process: Mutex<Option<Child>>,
+    /// Port the image-generation sidecar listens on (defaults to 8189).
+    pub image_sidecar_port: Mutex<u16>,
     /// Per-user data directory: %APPDATA%/com.basalt.desktop
     pub data_dir: PathBuf,
     /// User-configurable directory settings.
@@ -66,6 +74,10 @@ impl AppState {
             active_download: Mutex::new(None),
             embedding_process: Mutex::new(None),
             embedding_port: Mutex::new(6001),
+            image_gen_process: Mutex::new(None),
+            image_gen_port: Mutex::new(8188),
+            image_sidecar_process: Mutex::new(None),
+            image_sidecar_port: Mutex::new(8189),
             data_dir,
             settings: Mutex::new(settings),
         }
@@ -115,5 +127,9 @@ impl AppState {
 
     pub fn embeddings_dir(&self) -> PathBuf {
         self.data_dir.join("embeddings")
+    }
+
+    pub fn image_gen_dir(&self) -> PathBuf {
+        self.data_dir.join("image_gen")
     }
 }

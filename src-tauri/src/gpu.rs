@@ -47,6 +47,12 @@ fn parse_driver_major(driver: &str) -> u32 {
     driver.split('.').next().and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 
+/// Total VRAM of the primary GPU in MiB, or None if nvidia-smi is unavailable.
+/// Used by the model catalog to flag packs whose dense weights won't fit.
+pub(crate) fn primary_vram_mib() -> Option<u64> {
+    query_gpu().map(|g| g.vram_total_mib)
+}
+
 /// Query the primary NVIDIA GPU via nvidia-smi.
 fn query_gpu() -> Option<GpuInfo> {
     let mut smi = Command::new("nvidia-smi");

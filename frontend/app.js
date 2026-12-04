@@ -37,6 +37,7 @@ document.querySelectorAll('.nav').forEach(btn => {
     if (btn.dataset.page === 'control') refreshStatus();
     if (btn.dataset.page === 'storage') refreshPaths();
     if (btn.dataset.page === 'api') { refreshApi(); refreshRequests(); }
+    if (btn.dataset.page === 'imagegen') refreshImageGen();
   });
 });
 
@@ -56,6 +57,7 @@ async function checkEnv() {
         <div class="detail">${detail || ''}</div>
       </div>`;
     const gpu = env.gpu;
+    window.__gpuVramTotalMib = gpu ? gpu.vramTotalMib : null;
     let html = '';
     html += card('显卡', gpu ? gpu.name : '未检测到', gpu ? `计算能力 ${gpu.computeCapability} · 驱动 ${gpu.driverVersion}` : '需要 NVIDIA 显卡', gpu && gpu.isBlackwell);
     if (gpu) {
@@ -168,38 +170,84 @@ async function refreshModels() {
     models.forEach(m => m.variants.forEach(v => {
       window.__modelVariantLabels[v.id] = m.name;
     }));
+    // VRAM from the environment check (same source the "智能优化" card uses).
+    // Used to mark packs whose dense weights cannot fit before a big download.
+    const vramMib = window.__gpuVramTotalMib;
+    const vramGb = vramMib ? vramMib / 1024 : null;
+    // A variant is unusable when the catalog gives an explicit reason (dense
+    // weights > VRAM, unsupported runtime) OR its minimum VRAM exceeds the
+    // detected card. Unknown VRAM => don't claim incompatibility.
+    window.__variantIncompatible = (v) => {
+      if (v.incompatibleReason) return v.incompatibleReason;
+      // minVramGb == 0 => no hard floor declared by official docs; only an
+      // explicit incompatibleReason above can mark a pack unusable.
+      const minGb = v.minVramGb || 0;
+      if (minGb > 0 && vramGb != null && vramGb < minGb) {
+        return `⛔ 显存不足：需要约 ${minGb} GB 显存，本机只有 ${vramGb.toFixed(0)} GB`;
+      }
+      return null;
+    };
     $('modelList').innerHTML = models.map(m => {
-      const options = m.variants.map(v => `<option value="${v.id}">${v.label} — ${v.sizeGb.toFixed(1)} GB</option>`).join('');
+      // Strata-style dropdown: each row shows the variant name + download
+      // size, with a trailing warning for incompatible packs.
+      const options = m.variants.map(v => {
+        const bad = window.__variantIncompatible(v);
+        return `<option value="${v.id}"${bad ? ' data-incompatible="1"' : ''}>${v.label} — 下载 ${v.sizeGb.toFixed(1)} GB${bad ? ' ⛔本机不可运行' : ''}</option>`;
+      }).join('');
       const firstVariant = m.variants[0];
+      const firstBad = window.__variantIncompatible(firstVariant);
       const isDone = downloadedIds.has(m.id);
       return `<div class="model-card">
         <h3>${m.name}</h3>
-        <div class="meta">上下文 ${m.context} · ${m.vramHint}</div>
+        <div class="meta">上下文 ${m.context} · ${m.vramHint}${vramGb ? ` · 本机 ${vramGb.toFixed(0)} GB 显存` : ''}</div>
         <div class="form-row" style="margin-bottom:10px">
           <select class="variant-select" data-model="${m.id}">
             ${options}
           </select>
         </div>
-        <div class="gguf-meta" style="margin-bottom:10px">${firstVariant.note}</div>
-        <button class="btn ${isDone ? 'ghost' : 'primary'} download-btn" data-model="${m.id}" ${isDone ? 'disabled' : ''}>
-          ${isDone ? '已下载' : '下载'}
+        <div class="variant-need" data-model="${m.id}">${firstVariant.minVramGb ? `需要 ${firstVariant.minVramGb} GB 显存` : ''}</div>
+        <div class="gguf-meta variant-note" style="margin-bottom:10px">${firstVariant.note}</div>
+        <button class="btn ${isDone ? 'ghost' : 'primary'} download-btn${firstBad ? ' incompatible-btn' : ''}" data-model="${m.id}" ${isDone ? 'disabled' : ''}>
+          ${isDone ? '已下载' : (firstBad ? '⛔ 本机不可运行' : '下载')}
         </button>
       </div>`;
     }).join('');
+    // Refresh note + memory requirement + download button state when the
+    // selected variant changes (mirrors strata's version dropdown behavior).
+    const syncVariant = (sel) => {
+      const m = models.find(x => x.id === sel.dataset.model);
+      const v = m && m.variants.find(x => x.id === sel.value);
+      if (!v) return;
+      const card = sel.closest('.model-card');
+      const note = card.querySelector('.variant-note');
+      const need = card.querySelector('.variant-need');
+      const btn = card.querySelector('.download-btn');
+      const bad = window.__variantIncompatible(v);
+      if (need) need.textContent = v.minVramGb ? `需要 ${v.minVramGb} GB 显存` : '';
+      if (note) {
+        note.textContent = bad ? bad + ' · ' + v.note : v.note;
+        note.classList.toggle('incompatible-note', !!bad);
+      }
+      if (btn && !btn.disabled) {
+        btn.textContent = bad ? '⛔ 本机不可运行' : '下载';
+        btn.classList.toggle('incompatible-btn', !!bad);
+        btn.dataset.variantId = v.id;
+      }
+      const diskFree = window.__modelDiskFree;
+      if (note && v.sizeGb > diskFree) {
+        note.textContent += ` ⚠ 磁盘空间不足（可用 ${diskFree.toFixed(0)} GB）`;
+      }
+    };
     document.querySelectorAll('.variant-select').forEach(sel => {
-      sel.addEventListener('change', () => {
-        const m = models.find(x => x.id === sel.dataset.model);
-        const v = m.variants.find(x => x.id === sel.value);
-        const note = sel.parentElement.parentElement.querySelector('.gguf-meta');
-        if (note && v) note.textContent = v.note;
-        const diskFree = window.__modelDiskFree;
-        if (v && diskFree && v.sizeGb > diskFree) {
-          note.textContent += ` ⚠ 磁盘空间不足（可用 ${diskFree.toFixed(0)} GB）`;
-        }
-      });
+      sel.addEventListener('change', () => syncVariant(sel));
+      syncVariant(sel); // initialize for the default (first) option
     });
     document.querySelectorAll('.download-btn').forEach(b => {
       b.addEventListener('click', () => {
+        if (b.classList.contains('incompatible-btn')) {
+          toast('该版本在本机无法运行，请换选其它版本');
+          return;
+        }
         const sel = document.querySelector(`.variant-select[data-model="${b.dataset.model}"]`);
         downloadModel(sel.value, b);
       });
@@ -219,6 +267,11 @@ async function refreshModels() {
             statusBox = `<span class="tag warn">未完成</span>`;
             progressBox = `<span class="tag progress">已完成 ${d.progress.toFixed(1)}%</span>`;
           }
+          // A file can be downloaded but still unusable on this card (e.g.
+          // Gemma-4-31B dense weights on a 16GB GPU). Surface that here so the
+          // user doesn't waste time trying to launch it.
+          const incompatBox = d.incompatibleReason
+            ? `<div class="incompatible-note" title="${d.incompatibleReason}">${d.incompatibleReason}</div>` : '';
           const badge = statusBox + progressBox;
           const short = d.path.length > 60 ? '…' + d.path.slice(-57) : d.path;
           const sizeLine = d.complete
@@ -233,10 +286,11 @@ async function refreshModels() {
           // the on-disk snapshot here lags behind and would look contradictory.
           const progressBar = (!d.complete && d.valid && !activeDownloadIds.has(d.id))
             ? `<div class="mini-progress"><div class="mini-progress-fill" style="width:${d.progress.toFixed(1)}%"></div></div>` : '';
-          return `<div class="list-item model-found">
+          return `<div class="list-item model-found${d.incompatibleReason ? ' incompatible-item' : ''}">
             <div>
               <div>${d.name} ${badge}</div>
               <div class="path-hint" title="${d.path}">${short}</div>
+              ${incompatBox}
               ${progressBar}
             </div>
             <div style="text-align:right">
@@ -249,6 +303,7 @@ async function refreshModels() {
     document.querySelectorAll('.use-model').forEach(b => {
       b.addEventListener('click', () => {
         $('cfgModel').value = b.dataset.path;
+        refreshRecommendation();
         toast('已选用模型，请到「启动控制」确认');
       });
     });
@@ -551,6 +606,117 @@ function syncContextMode() {
   const mode = $('cfgContextMode').value;
   $('ctxManualRow').style.display = mode === 'manual' ? '' : 'none';
   $('ctxAutoHint').style.display = mode === 'auto' ? '' : 'none';
+  updateContextHint();
+}
+
+function fmtTokens(n) {
+  if (!n && n !== 0) return '—';
+  if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1) + 'M';
+  if (n >= 1000) return Math.round(n / 1000) + 'K';
+  return String(n);
+}
+
+function updateContextHint() {
+  const mode = $('cfgContextMode').value;
+  const rec = window.__recommendation;
+  const hint = $('ctxAutoHint');
+  const manualHint = $('ctxManualHint');
+  if (mode === 'auto' && rec) {
+    hint.innerHTML = `自动模式：${rec.modelName} 文档上限 ${fmtTokens(rec.contextCeiling)}，本机推荐按实测最快档 <strong>${fmtTokens(rec.maxContext)}</strong>（${rec.maxContext.toLocaleString()}）启动；并自动裁剪过大的 max_tokens${rec.contextCappedByVram ? '；需要更长上下文时可手动切到手动档' : ''}`;
+  } else if (mode === 'auto') {
+    hint.textContent = '自动模式：按所选模型推算上下文上限并启用 max_tokens 自动裁剪';
+  }
+  if (mode === 'manual' && manualHint) {
+    const ceiling = rec ? rec.contextCeiling : 1048576;
+    manualHint.innerHTML = `范围 1024~${ceiling.toLocaleString()}；越大占用内存越多，太小会让 Agent 报 400`;
+  }
+}
+
+async function refreshRecommendation() {
+  const modelPath = ($('cfgModel') && $('cfgModel').value || '').trim();
+  const tag = $('recommendTag');
+  const body = $('recommendBody');
+  if (!modelPath) {
+    if (tag) tag.textContent = '—';
+    if (body) body.innerHTML = '<div class="field-hint">填写模型路径后，这里会显示推荐档位。</div>';
+    window.__recommendation = null;
+    updateContextHint();
+    return;
+  }
+  try {
+    // checkEnv() is async: re-read VRAM on first call if not cached yet.
+    if (window.__gpuVramTotalMib == null) {
+      try {
+        const env = await invoke('check_environment');
+        window.__gpuVramTotalMib = env && env.gpu ? env.gpu.vramTotalMib : null;
+      } catch (_) { /* keep null */ }
+    }
+    const rec = await invoke('suggest_tuning', {
+      modelPath,
+      vramTotalMib: window.__gpuVramTotalMib ?? null,
+    });
+    window.__recommendation = rec;
+    renderRecommendation(rec);
+    syncContextMode();
+  } catch (e) {
+    if (tag) tag.textContent = '错误';
+    if (body) body.innerHTML = `<div class="field-hint">推荐计算失败: ${e}</div>`;
+  }
+}
+
+function renderRecommendation(rec) {
+  const tag = $('recommendTag');
+  const body = $('recommendBody');
+  if (!tag || !body) return;
+  const blocked = rec.loadable === false;
+  tag.textContent = blocked ? '⛔ 不可运行' : (rec.matched ? '已匹配' : '通用档');
+  tag.className = 'tag ' + (blocked ? 'danger' : (rec.matched ? 'ok' : 'warn'));
+  const kvTxt = rec.kv ? rec.kv : '引擎默认';
+  const ecTxt = rec.expertCache != null ? String(rec.expertCache) : '自动';
+  const vrTxt = rec.vramReserveMib != null ? `${rec.vramReserveMib} MiB` : '引擎默认';
+  // Show both the official default and the locally measured fastest value
+  // (OPTIMIZATION_SPEC.md reconciliation item).
+  let vrDetail = vrTxt;
+  if (rec.vramReserveOfficial != null || rec.vramReserveFastest != null) {
+    const parts = [];
+    if (rec.vramReserveOfficial != null) parts.push(`官方默认 ${rec.vramReserveOfficial} MiB`);
+    if (rec.vramReserveFastest != null) parts.push(`本机实测最快 ${rec.vramReserveFastest} MiB`);
+    vrDetail += `（${parts.join(' · ')}）`;
+  }
+  const notesHtml = (rec.notes || []).map(n => `<li${n.includes('⛔') ? ' class="incompatible-note"' : ''}>${n}</li>`).join('');
+  const capBadge = rec.contextCappedByVram ? ' <span class="tag warn" style="font-size:11px;padding:1px 6px">实测最快档</span>' : '';
+  const blockBanner = blocked
+    ? `<div class="incompatible-banner">⛔ 本机无法运行此模型<br><span>${rec.incompatibleReason || ''}</span></div>` : '';
+  body.innerHTML = `
+    ${blockBanner}
+    <div class="rec-row"><span class="rec-label">模型</span><span class="rec-val">${rec.modelName}</span></div>
+    <div class="rec-row"><span class="rec-label">模型文档上限</span><span class="rec-val">${fmtTokens(rec.contextCeiling)} tokens（仅供参考）</span></div>
+    <div class="rec-row"><span class="rec-label">本机推荐 max-context</span><span class="rec-val"><strong>${rec.maxContext.toLocaleString()}</strong> tokens（${fmtTokens(rec.maxContext)}）${capBadge}</span></div>
+    <div class="rec-row"><span class="rec-label">KV 精度</span><span class="rec-val">${kvTxt}</span></div>
+    <div class="rec-row"><span class="rec-label">expert-cache</span><span class="rec-val">${ecTxt}${rec.expertCache != null ? '（实测兜底）' : '（留空=自动）'}</span></div>
+    <div class="rec-row"><span class="rec-label">vram-reserve</span><span class="rec-val">${vrDetail}</span></div>
+    <ul class="rec-notes">${notesHtml}</ul>`;
+}
+
+function applyRecommendation(rec, toastOnly) {
+  if (!rec) return;
+  if (rec.loadable === false) {
+    toast('该模型在本机无法运行，未应用推荐配置');
+    return;
+  }
+  if ($('cfgKv')) $('cfgKv').value = rec.kv || 'nvfp4';
+  if ($('cfgExpertCache')) $('cfgExpertCache').value = rec.expertCache != null ? String(rec.expertCache) : '';
+  if ($('cfgVramReserve')) $('cfgVramReserve').value = rec.vramReserveMib != null ? String(rec.vramReserveMib) : '';
+  if ($('cfgContextMode')) $('cfgContextMode').value = 'auto';
+  if ($('cfgMaxContext')) $('cfgMaxContext').value = String(rec.maxContext);
+  syncContextMode();
+  if ($('cfgFitMaxTokens')) $('cfgFitMaxTokens').checked = rec.fitMaxTokens !== false;
+  if ($('cfgVision') && rec.vision) $('cfgVision').value = rec.vision;
+  if (!toastOnly) {
+    toast(`已应用推荐：${rec.modelName} · max-context ${fmtTokens(rec.maxContext)} · KV ${rec.kv || '引擎默认'}`);
+  } else {
+    toast(`已应用推荐：${rec.modelName} · max-context ${fmtTokens(rec.maxContext)}`);
+  }
 }
 
 async function saveConfig() {
@@ -558,8 +724,11 @@ async function saveConfig() {
   const vrRaw = $('cfgVramReserve').value.trim();
   const mcRaw = $('cfgMaxContext').value.trim();
   const ctxMode = $('cfgContextMode').value;
-  // auto = 131072 (safe for long WorkBuddy / Claude Code agent sessions)
-  const maxContext = ctxMode === 'auto' ? 131072 : (mcRaw === '' ? 131072 : parseInt(mcRaw));
+  // auto uses the recommendation (in the common case the bench-fastest tier);
+  // explicit manual mode always wins. Disk restore decides the initial mode.
+  const rec = window.__recommendation;
+  const autoMax = rec && rec.maxContext ? rec.maxContext : 262144;
+  const maxContext = ctxMode === 'auto' ? autoMax : (mcRaw === '' ? autoMax : parseInt(mcRaw));
   const config = {
     engineVersion: $('cfgEngine').value.trim(),
     port: parseInt($('cfgPort').value) || 8080,
@@ -577,32 +746,6 @@ async function saveConfig() {
     await invoke('save_config', { config });
     toast('配置已保存');
   } catch (e) { toast('保存失败: ' + e); }
-}
-
-// 低显存一键预设：把大模型权重与 KV 压力放到内存，显卡只放部分专家。
-// Inkling 2 Mini 在本机 16GB 卡 + 128K 上下文下实测 expert-cache=1600 最快；
-// 其他模型仍使用更保守的 1200，避免显存不足。
-function applyLowVramPreset() {
-  const model = ($('cfgModel') && $('cfgModel').value || '').toLowerCase();
-  const inkling = model.includes('inkling');
-  const cache = inkling ? '1600' : '1200';
-  $('cfgKv').value = 'nvfp4';
-  $('cfgExpertCache').value = cache;
-  $('cfgVramReserve').value = '300';
-  $('cfgMaxContext').value = '131072';
-  $('cfgContextMode').value = 'auto';
-  syncContextMode();
-  $('cfgFitMaxTokens').checked = true;
-  // Keep image input on: `dynamic` holds no VRAM at rest on the 16GB preset.
-  if ($('cfgVision')) $('cfgVision').value = 'dynamic';
-  if ($('expertCacheHint')) {
-    $('expertCacheHint').textContent = inkling
-      ? 'Inkling 2 Mini 实测最优：1600 专家驻留显存；1800 在 128K 下会超出显存预留'
-      : '越小越多专家卸载到内存；16GB 卡通用默认 1200，Inkling 2 Mini 实测 1600 更快';
-  }
-  toast(inkling
-    ? '已应用 Inkling 2 Mini 实测优化预设：expert-cache=1600 + 128K'
-    : '已应用 16GB 显卡低显存 + 128K 上下文预设');
 }
 
 async function refreshStatus(showToastOnCrash = false) {
@@ -799,6 +942,107 @@ async function openWeb() {
       toast('打开浏览器失败: ' + e2);
     }
   }
+}
+
+// ---- Measured fastest-config scan (basalt-bench) ----
+async function runBenchScan() {
+  // Don't burn GPU-minutes scanning a model that cannot load at all.
+  const rec = window.__recommendation;
+  if (rec && rec.loadable === false) {
+    toast('该模型在本机无法运行，实测扫描已取消');
+    return;
+  }
+  const btn = $('btnRunBench');
+  const logEl = $('benchLog');
+  const resultsEl = $('benchResults');
+  const tag = $('benchTag');
+  logEl.classList.remove('hidden');
+  logEl.textContent = '';
+  resultsEl.classList.add('hidden');
+  resultsEl.innerHTML = '';
+  $('benchApplyRow').style.display = 'none';
+  tag.textContent = '准备中';
+  tag.className = 'tag warn';
+  btn.disabled = true;
+  window.__benchResults = null;
+
+  // bench starts its own engine and needs the GPU exclusively.
+  let wasRunning = false;
+  try {
+    const s = await invoke('get_status');
+    wasRunning = !!s.running;
+    if (wasRunning) {
+      logEl.textContent += '> 正在停止当前引擎以释放显卡...\n';
+      await invoke('stop_engine');
+      await new Promise(r => setTimeout(r, 1500));
+    }
+  } catch (_) {}
+
+  logEl.textContent += '> 开始实测扫描（每个配置需 1-3 分钟加载模型）...\n';
+  const channel = new Channel();
+  channel.onmessage = (payload) => {
+    const log = payload.log || payload.Log;
+    const result = payload.result || payload.Result;
+    const done = payload.done || payload.Done;
+    const err = payload.error || payload.Error;
+    if (log) {
+      logEl.textContent += (log.line || '') + '\n';
+      logEl.scrollTop = logEl.scrollHeight;
+    } else if (result) {
+      // Keep a compact live table in the results box.
+      if (result.ok) {
+        const row = document.createElement('div');
+        row.className = 'rec-row';
+        row.innerHTML = `<span class="rec-val">✓ ${result.label} → conv ${Number(result.convTps).toFixed(1)} tok/s</span>`;
+        resultsEl.appendChild(row);
+        resultsEl.classList.remove('hidden');
+      }
+    } else if (done) {
+      tag.textContent = '已完成';
+      tag.className = 'tag ok';
+      try {
+        window.__benchResults = JSON.parse(done.bestJson || '[]');
+      } catch (_) { window.__benchResults = []; }
+      const best = window.__benchResults[0];
+      if (best) {
+        logEl.textContent += `\n🏆 最快配置: ${best.label} — conv ${Number(best.convTps).toFixed(1)} tok/s（实测 ${done.successful}/${done.scanned} 个成功）\n`;
+        $('benchApplyRow').style.display = '';
+      }
+      resultsEl.scrollTop = resultsEl.scrollHeight;
+      logEl.scrollTop = logEl.scrollHeight;
+    } else if (err) {
+      tag.textContent = '失败';
+      tag.className = 'tag warn';
+      logEl.textContent += '\n✗ ' + (err.message || err) + '\n';
+    }
+  };
+
+  try {
+    await invoke('run_bench_scan', { onEvent: channel });
+  } catch (e) {
+    tag.textContent = '失败';
+    tag.className = 'tag warn';
+    logEl.textContent += '\n✗ 扫描失败: ' + e + '\n' +
+      '提示：请确认没有其他 Basalt 引擎/llama-server 占用显卡。\n';
+  } finally {
+    btn.disabled = false;
+    if (wasRunning) {
+      logEl.textContent += '\n> 扫描结束。请点「启动引擎」重新启动服务，并应用最快配置。\n';
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+}
+
+function applyBenchBest() {
+  const best = window.__benchResults && window.__benchResults[0];
+  if (!best) { toast('请先完成实测扫描'); return; }
+  if ($('cfgKv')) $('cfgKv').value = best.kv || 'nvfp4';
+  if ($('cfgExpertCache')) $('cfgExpertCache').value = String(best.expertCache);
+  if ($('cfgVramReserve')) $('cfgVramReserve').value = String(best.vramReserveMib);
+  if ($('cfgContextMode')) $('cfgContextMode').value = 'manual';
+  if ($('cfgMaxContext')) $('cfgMaxContext').value = String(best.maxContext);
+  syncContextMode();
+  toast(`已应用实测最快配置：${best.label}（conv ${Number(best.convTps).toFixed(1)} tok/s），记得点「保存配置」`);
 }
 
 // ---- One-click performance tuning (basalt-probe) ----
@@ -1030,6 +1274,36 @@ async function refreshPaths() {
   } catch (e) { toast('读取路径设置失败: ' + e); }
 }
 
+async function restoreConfig() {
+  // Restore the on-disk engine config into the form so the UI shows the real
+  // saved state on startup (previously it only showed the hardcoded defaults
+  // and silently overwrote the disk on the next save).
+  try {
+    const cfg = await invoke('load_config');
+    if (!cfg) return; // no config yet — defaults stay
+    if ($('cfgEngine')) $('cfgEngine').value = cfg.engineVersion || '';
+    if ($('cfgPort')) $('cfgPort').value = cfg.port || 8080;
+    if ($('cfgModel') && cfg.modelPath) $('cfgModel').value = cfg.modelPath;
+    if ($('cfgGpu')) $('cfgGpu').value = cfg.gpu || '0';
+    if ($('cfgKv')) $('cfgKv').value = cfg.kv || 'nvfp4';
+    if ($('cfgExpertCache')) $('cfgExpertCache').value = cfg.expertCache != null ? String(cfg.expertCache) : '';
+    if ($('cfgVramReserve')) $('cfgVramReserve').value = cfg.vramReserveMib != null ? String(cfg.vramReserveMib) : '';
+    if ($('cfgFitMaxTokens')) $('cfgFitMaxTokens').checked = cfg.fitMaxTokens !== false;
+    if ($('cfgVision')) $('cfgVision').value = cfg.vision || 'dynamic';
+    // Context: when the config has a max-context, treat it as explicit manual;
+    // the recommendation still drives the auto hint. (Disk decides, not the form.)
+    if ($('cfgContextMode')) {
+      if (cfg.maxContext && cfg.maxContext > 0) {
+        $('cfgContextMode').value = 'manual';
+        if ($('cfgMaxContext')) $('cfgMaxContext').value = String(cfg.maxContext);
+      } else {
+        $('cfgContextMode').value = 'auto';
+      }
+    }
+    syncContextMode();
+  } catch (e) { console.warn('restoreConfig:', e); }
+}
+
 async function pickFolderFor(inputId) {
   try {
     const result = await invoke('pick_folder', { title: '选择文件夹' });
@@ -1087,8 +1361,18 @@ $('btnRefreshRuntime').addEventListener('click', refreshRuntime);
 $('btnPrepareRuntime').addEventListener('click', prepareRuntime);
 $('btnSaveConfig').addEventListener('click', saveConfig);
 $('cfgContextMode').addEventListener('change', syncContextMode);
+$('cfgModel').addEventListener('input', () => {
+  clearTimeout(window.__recTimer);
+  window.__recTimer = setTimeout(refreshRecommendation, 250);
+});
+$('btnApplyRec').addEventListener('click', () => {
+  if (window.__recommendation) applyRecommendation(window.__recommendation, false);
+  else refreshRecommendation();
+});
+$('btnRefreshRecommend').addEventListener('click', () => { refreshRecommendation(); });
 $('btnRunProbe').addEventListener('click', runProbe);
-$('btnLowVram').addEventListener('click', applyLowVramPreset);
+$('btnRunBench').addEventListener('click', runBenchScan);
+$('btnApplyBench').addEventListener('click', applyBenchBest);
 $('btnStart').addEventListener('click', startEngine);
 $('btnStop').addEventListener('click', stopEngine);
 $('btnRefreshLog').addEventListener('click', refreshLog);
@@ -1132,7 +1416,7 @@ document.querySelectorAll('.copy-btn').forEach(b => {
   });
 });
 
-checkEnv();
+restoreConfig().then(() => { checkEnv(); refreshRecommendation(); });
 refreshEngines();
 refreshRuntime();
 refreshModels();
@@ -1363,3 +1647,294 @@ document.querySelectorAll('.nav[data-page="embedding"]').forEach(btn => {
 });
 
 refreshEmbStatus();
+
+// ====================================================================
+// Text-to-image (FLUX 3) — plan B: Python sidecar + WS real step progress
+// ====================================================================
+let igGenerating = false;
+
+const IG_PHASE_LABELS = {
+  queued: '排队中', expanding: '中文扩写中', sampling: '采样中',
+  saving: '解码保存中', done: '完成', error: '失败', cancelled: '已取消',
+};
+
+let igModels = [];
+let igModelChosen = '';
+let igLastTotal = 0;
+
+async function loadIgModels() {
+  try {
+    const list = await invoke('list_image_models');
+    igModels = Array.isArray(list) ? list : [];
+  } catch (_) {
+    igModels = [];
+  }
+  const sel = $('igModel');
+  if (!sel) return;
+  if (!igModels.length) {
+    sel.innerHTML = '<option value="">FLUX 3（默认）</option>';
+    $('igModelDesc').textContent = '未找到模型清单，使用默认 FLUX 3。';
+    return;
+  }
+  if (!igModelChosen || !igModels.some(m => m.id === igModelChosen)) {
+    igModelChosen = (igModels.find(m => m.isDefault) || igModels[0]).id;
+  }
+  sel.innerHTML = igModels.map(m =>
+    `<option value="${m.id}"${m.id === igModelChosen ? ' selected' : ''}>${m.name || m.id}</option>`
+  ).join('');
+  applyIgModelDefaults();
+}
+
+function applyIgModelDefaults() {
+  const m = igModels.find(x => x.id === igModelChosen);
+  if (!m || !m.defaults) return;
+  if (m.defaults.steps) $('igSteps').value = m.defaults.steps;
+  $('igModelDesc').textContent = (m.description || '') +
+    `  推荐：${m.defaults.steps || '—'} 步 / CFG ${m.defaults.cfg ?? '—'}` +
+    (m.supportsExpand ? ' · 支持中文扩写' : ' · 不含中文扩写');
+}
+
+async function refreshImageGen() {
+  await loadIgModels();
+
+  // Environment detection (which backend: NV-AI / portable / none).
+  try {
+    const env = await invoke('detect_image_gen_env');
+    const backendLabel = { nvai: '本机 NV-AI', portable: '内置便携版', none: '未安装' }[env.backend] || env.backend;
+    $('igBackend').textContent = backendLabel;
+    $('igEnvInfo').textContent = env.message || '';
+    const hint = $('igInstallHint');
+    if (env.backend === 'none' && env.installUrl) {
+      hint.innerHTML = '未检测到 ComfyUI 环境。请安装 <a href="#" id="igInstallLink">NV-AI</a> 或下载 '
+        + '<a href="#" id="igInstallLink2">ComfyUI 官方便携版（约 2.1GB）</a> 后重试。安装后点「重新检测环境」。';
+      hint.querySelectorAll('a').forEach(a => a.addEventListener('click', async (e) => {
+        e.preventDefault();
+        try {
+          await invoke('open_external_url', { url: env.installUrl || 'https://github.com/kuangsaphir1981/NVAI-open' });
+        } catch (_) {}
+      }));
+    } else {
+      hint.textContent = env.gpu ? ('GPU：' + env.gpu) : '';
+    }
+  } catch (e) {
+    $('igEnvInfo').textContent = '环境检测失败：' + e;
+  }
+
+  // Service status.
+  try {
+    const s = await invoke('get_image_gen_status');
+    const tag = $('igStatusTag');
+    if (s.running && s.sidecarRunning) {
+      tag.textContent = '运行中'; tag.className = 'tag ok';
+    } else if (s.running || s.sidecarRunning) {
+      tag.textContent = '部分启动'; tag.className = 'tag warn';
+    } else {
+      tag.textContent = '未启动'; tag.className = 'tag';
+    }
+    $('igDevice').textContent = s.device || '—';
+    $('igHealth').textContent = s.health || '—';
+    $('igSidecar').textContent = s.sidecarHealth || (s.sidecarRunning ? '运行中' : '—');
+    const chosen = igModels.find(m => m.id === igModelChosen);
+    $('igCurrentModel').textContent = chosen ? (chosen.name || chosen.id) : 'FLUX 3（默认）';
+    if (s.sidecarRunning) {
+      $('igApiEndpoint').textContent = 'http://127.0.0.1:8189/v1/images/generations';
+    } else {
+      $('igApiEndpoint').textContent = '启动服务后可用';
+    }
+    $('btnIgStart').disabled = s.running && s.sidecarRunning;
+    $('btnIgStop').disabled = !s.running && !s.sidecarRunning;
+  } catch (e) {
+    $('igStatusTag').textContent = '状态查询失败';
+  }
+}
+
+$('btnIgDetect').addEventListener('click', refreshImageGen);
+$('btnIgRefresh').addEventListener('click', refreshImageGen);
+$('igModel').addEventListener('change', (e) => {
+  igModelChosen = e.target.value;
+  applyIgModelDefaults();
+});
+
+$('btnIgStart').addEventListener('click', async () => {
+  const btn = $('btnIgStart');
+  btn.disabled = true; btn.textContent = '启动中...';
+  try {
+    await invoke('start_image_gen');
+    toast('文生图服务已启动（ComfyUI + 侧车）');
+    await new Promise(r => setTimeout(r, 1500)); // let /healthz come up
+  } catch (e) {
+    toast('启动失败：' + e);
+  } finally {
+    btn.textContent = '启动服务';
+    refreshImageGen();
+  }
+});
+
+$('btnIgStop').addEventListener('click', async () => {
+  try {
+    await invoke('stop_image_gen');
+    toast('文生图服务已停止');
+  } catch (e) {
+    toast('停止失败：' + e);
+  }
+  refreshImageGen();
+});
+
+function igSetProgress(pct, phase, step, total, text) {
+  $('igFill').style.width = Math.max(0, Math.min(100, pct)) + '%';
+  $('igPctStat').textContent = Math.round(pct) + '%';
+  $('igPhaseStat').textContent = IG_PHASE_LABELS[phase] || phase || '—';
+  // Old builds (10:15) serialize the event fields as snake_case (total_steps),
+  // new builds use camelCase (totalSteps). Accept both so the denominator never
+  // collapses to 0 just because the frontend read the wrong key.
+  const t = Number(total) || 0;
+  const s = Number(step) || 0;
+  $('igStepStat').textContent = s + ' / ' + t;
+  if (text) $('igProgressText').textContent = text;
+}
+
+// Normalize a Channel event payload across old (snake_case) and new
+// (camelCase) builds. `step` is identical in both; the multi-word keys differ.
+function igNorm(o) {
+  if (!o) return null;
+  return {
+    jobId: o.jobId ?? o.job_id ?? '',
+    phase: o.phase ?? '',
+    progress: Number(o.progress ?? 0),
+    step: Number(o.step ?? 0),
+    totalSteps: Number(o.totalSteps ?? o.total_steps ?? 0),
+    node: o.node ?? '',
+    expandedCaption: o.expandedCaption ?? o.expanded_caption ?? null,
+    images: o.images ?? [],
+    message: o.message ?? '',
+  };
+}
+
+$('btnIgGenerate').addEventListener('click', async () => {
+  if (igGenerating) return;
+  const prompt = $('igPrompt').value.trim();
+  if (!prompt) { toast('请输入提示词'); return; }
+  igGenerating = true;
+  $('btnIgGenerate').disabled = true;
+  $('btnIgCancel').disabled = false;
+  $('igProgressBadge').textContent = '生成中';
+  $('igProgressBadge').className = 'progress-badge active';
+  $('igGallery').innerHTML = '<div class="field-hint">生成中，请稍候…</div>';
+  $('igCaption').style.display = 'none';
+  igLastTotal = 0;
+
+  const channel = new Channel();
+  channel.onmessage = (ev) => {
+    // Tauri serializes enum variants as { variantName: data } or plain keys.
+    // Normalize payloads so old snake_case builds and new camelCase builds both work.
+    const start = igNorm(ev.started || ev.Started);
+    const prog = igNorm(ev.progress || ev.Progress);
+    const done = igNorm(ev.done || ev.Done);
+    const err = igNorm(ev.error || ev.Error);
+    if (start) {
+      $('igProgressText').textContent = '任务已提交：' + (start.jobId || '').slice(0, 8);
+    } else if (prog) {
+      if (Number(prog.totalSteps) > 0) igLastTotal = Number(prog.totalSteps);
+      const expandNote = prog.expandedCaption ? ' · 扩写完成' : '';
+      igSetProgress(
+        prog.progress, prog.phase, prog.step, prog.totalSteps,
+        (IG_PHASE_LABELS[prog.phase] || prog.phase || '处理中') + expandNote
+        + (prog.node ? '（节点 ' + prog.node + '）' : '')
+      );
+      if (prog.expandedCaption) {
+        $('igCaption').textContent = prog.expandedCaption;
+        $('igCaption').style.display = 'block';
+      }
+    } else if (done) {
+      // `done` is a single event: `prog` is always null here, so the final
+      // progress must come from `done` itself (or, for old builds, the last
+      // progress event's total). Prefer the completed step counter in `done`.
+      const lastTotal = Number(done.totalSteps) || Number(igLastTotal) || 0;
+      const finalStep = Number(done.step) || lastTotal;
+      igSetProgress(100, 'done', finalStep, lastTotal,
+        '生成完成，共 ' + (done.images || []).length + ' 张');
+      if (done.expandedCaption) {
+        $('igCaption').textContent = done.expandedCaption;
+        $('igCaption').style.display = 'block';
+      }
+      renderIgImages(done.images || []);
+      $('igProgressBadge').textContent = '完成';
+      $('igProgressBadge').className = 'progress-badge active';
+    } else if (err) {
+      igSetProgress(0, 'error', 0, 0, '失败：' + (err.message || err));
+      $('igProgressBadge').textContent = '失败';
+      $('igProgressBadge').className = 'progress-badge';
+      $('igGallery').innerHTML = '<div class="field-hint">生成失败：' + (err.message || err) + '</div>';
+    }
+  };
+
+  try {
+    const params = {
+      prompt,
+      model: igModelChosen,
+      negativePrompt: $('igNegative').value.trim(),
+      width: parseInt($('igWidth').value, 10),
+      height: parseInt($('igHeight').value, 10),
+      steps: parseInt($('igSteps').value, 10) || 16,
+      cfg: 1.0,
+      seed: (parseInt($('igSeed').value, 10) || 0) || null,
+      expand: $('igExpand').checked,
+      filenamePrefix: '',
+    };
+    await invoke('generate_image', { params, onEvent: channel });
+    toast('图片生成完成');
+  } catch (e) {
+    if (!String(e).includes('已取消')) toast('生成失败：' + e);
+  } finally {
+    igGenerating = false;
+    $('btnIgGenerate').disabled = false;
+    $('btnIgCancel').disabled = true;
+  }
+});
+
+$('btnIgCancel').addEventListener('click', async () => {
+  try {
+    await invoke('cancel_image_gen');
+    toast('已取消当前任务');
+  } catch (e) {
+    toast('取消失败：' + e);
+  }
+});
+
+$('btnIgCopyCaption').addEventListener('click', async () => {
+  const text = $('igCaption').textContent;
+  if (!text) { toast('尚无 caption'); return; }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Caption 已复制');
+  } catch (_) { toast('复制失败，请手动选择'); }
+});
+
+async function renderIgImages(images) {
+  const gal = $('igGallery');
+  if (!images.length) { gal.innerHTML = '<div class="field-hint">未返回图片</div>'; return; }
+  gal.innerHTML = '';
+  for (const img of images) {
+    try {
+      const dataUrl = await invoke('get_image_gen_image_data', { image: img });
+      const im = document.createElement('img');
+      im.src = dataUrl; im.alt = img.filename; im.title = img.filename;
+      im.addEventListener('click', () => openIgLightbox(dataUrl));
+      gal.appendChild(im);
+    } catch (e) {
+      const d = document.createElement('div');
+      d.className = 'field-hint'; d.textContent = img.filename + '：' + e;
+      gal.appendChild(d);
+    }
+  }
+}
+
+function openIgLightbox(src) {
+  const box = document.createElement('div');
+  box.className = 'ig-lightbox';
+  const im = document.createElement('img');
+  im.src = src;
+  box.appendChild(im);
+  box.addEventListener('click', () => box.remove());
+  document.body.appendChild(box);
+}
