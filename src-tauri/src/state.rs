@@ -11,6 +11,19 @@ pub struct Settings {
     pub engines_dir: String,
     /// Where model packs are downloaded. Empty = default (app data dir).
     pub models_dir: String,
+    /// HuggingFace access token (optional). Sent as `Authorization: Bearer ...`
+    /// to aria2 for model downloads. Anonymous downloads are heavily
+    /// rate-limited by HF; a free token raises the ceiling dramatically.
+    #[serde(default)]
+    pub hf_token: String,
+    /// Max aria2 connections per server. HF/CDN throttles aggressive
+    /// parallelism; 8 is a safe default (huggingface_hub uses 4).
+    #[serde(default = "default_connections")]
+    pub max_connections: u32,
+}
+
+fn default_connections() -> u32 {
+    8
 }
 
 impl Default for Settings {
@@ -18,6 +31,8 @@ impl Default for Settings {
         Self {
             engines_dir: String::new(),
             models_dir: String::new(),
+            hf_token: String::new(),
+            max_connections: default_connections(),
         }
     }
 }

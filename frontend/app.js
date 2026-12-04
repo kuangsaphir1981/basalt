@@ -19,6 +19,13 @@ function fmtSize(bytes) {
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
   return `${v.toFixed(1)} ${units[i]}`;
 }
+function fmtEta(seconds) {
+  if (!isFinite(seconds) || seconds < 0) return '—';
+  if (seconds < 60) return `${Math.ceil(seconds)} 秒`;
+  const m = Math.floor(seconds / 60);
+  if (m < 60) return `${m} 分 ${Math.ceil(seconds % 60)} 秒`;
+  return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+}
 
 document.querySelectorAll('.nav').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -279,6 +286,39 @@ function setupProgress(area, fill, text, options = {}) {
   if (label && titleEl) titleEl.textContent = `正在下载：${label}`;
   text.textContent = '正在启动下载引擎...';
 
+  // Dedicated stats row (speed / size / ETA / connections). The plain text
+  // line below is frequently replaced by aria2 log messages, so the key
+  // numbers must live in their own fixed elements.
+  const stats = {};
+  area.querySelectorAll('[data-stat]').forEach(el => { stats[el.dataset.stat] = el; });
+  const setStat = (key, value, warn = false) => {
+    const el = stats[key];
+    if (!el) return;
+    el.textContent = value;
+    el.classList.toggle('warn', warn);
+  };
+  Object.values(stats).forEach(el => { el.textContent = '—'; el.classList.remove('warn'); });
+
+  let lastSessionBytes = 0;
+  let lastMoveTs = 0;
+  let smoothSpeed = 0;
+  let sampleBytes = 0;
+  let sampleTs = 0;
+  let stalled = false;
+  let lastStatus = '';
+  // Liveness comes from aria2's RPC `completedLength` via `sessionBytes`,
+  // which advances with every written byte. The bitfield `downloaded` only
+  // moves once per 10MiB piece and must never be used for stall detection.
+  // The RPC also gives us explicit status/errorCode — no more guessing.
+  const STALL_MS = 25000;
+  const stallTimer = setInterval(() => {
+    if (text.dataset.lastProgress === 'done' || !lastMoveTs) return;
+    if (Date.now() - lastMoveTs > STALL_MS) {
+      stalled = true;
+      setStat('speed', '⚠ 已停滞', true);
+      setStat('eta', '⚠ 检查网络/链接', true);
+    }
+  }, 5000);
   const channel = new Channel();
   channel.onmessage = (payload) => {
     const e = payload.event || payload;
@@ -286,10 +326,45 @@ function setupProgress(area, fill, text, options = {}) {
     if (e === 'progress') {
       const pct = data.total ? (data.downloaded / data.total) * 100 : 0;
       fill.style.width = pct.toFixed(1) + '%';
-      const speed = data.speedBps ? `${fmtSize(data.speedBps)}/s` : '';
-      const conns = data.connections ? `${data.connections} 连接` : '';
-      const engine = data.engine === 'aria2' ? '⚡ aria2 加速' : 'HTTP';
-      text.textContent = `${pct.toFixed(1)}% · ${fmtSize(data.downloaded)} / ${data.total ? fmtSize(data.total) : '?'} · ${speed} · ${conns} [${engine}]`;
+      const now = Date.now();
+      // engine is now "aria2/<status>" from the official RPC. Show the real
+      // aria2 state (active / waiting / paused / error) in the connection cell.
+      const engineRaw = String(data.engine || '');
+      const ariaState = engineRaw.startsWith('aria2/') ? engineRaw.slice(6) : '';
+      lastStatus = ariaState;
+      // Use the live RPC counter for liveness, never the coarse bitfield.
+      const live = Number.isFinite(data.sessionBytes) ? data.sessionBytes : data.downloaded;
+      if (live > lastSessionBytes) { lastSessionBytes = live; lastMoveTs = now; stalled = false; }
+      if (!lastMoveTs) lastMoveTs = now;
+      if (!sampleTs) { sampleBytes = live; sampleTs = now; }
+      // Speed: same approach as Ghost Downloader's SpeedMeter — accumulate
+      // bytes and measure the delta each tick. Prefer aria2's DL when present;
+      // otherwise derive from the live session byte delta (never from the
+      // stepwise bitfield, which reads 0 most seconds on a slow download).
+      let instant = data.speedBps || 0;
+      const sampleDelta = live - sampleBytes;
+      if (now - sampleTs >= 1000 && sampleDelta > 0) {
+        const measured = Math.round(sampleDelta * 1000 / (now - sampleTs));
+        // Trust our own measurement when DL is missing OR clearly stale.
+        if (!instant || measured > instant * 0.4) instant = measured;
+        sampleBytes = live;
+        sampleTs = now;
+      }
+      // Exponential smoothing avoids an ETA that jumps wildly every second.
+      if (instant > 0) smoothSpeed = smoothSpeed ? smoothSpeed * 0.7 + instant * 0.3 : instant;
+      // Stall only when the LIVE RPC bytes stop advancing — not when the
+      // displayed bitfield percentage stands still for a few seconds.
+      // aria2's explicit "paused"/"error" states take priority over the timer.
+      const stateIsStalled = ariaState === 'error' || ariaState === 'paused';
+      const isStalled = stateIsStalled || stalled || (now - lastMoveTs > STALL_MS && pct < 99.9);
+      const shownSpeed = isStalled ? 0 : smoothSpeed;
+      const remaining = Math.max((data.total || 0) - data.downloaded, 0);
+      setStat('speed', isStalled ? '⚠ 已停滞' : (shownSpeed ? `${fmtSize(shownSpeed)}/s` : '—'), isStalled);
+      setStat('size', `${fmtSize(data.downloaded)} / ${data.total ? fmtSize(data.total) : '?'}`);
+      setStat('eta', stateIsStalled ? `⚠ ${ariaState === 'error' ? 'aria2 报错' : '已暂停'}` : (isStalled ? '⚠ 检查网络/链接' : (shownSpeed && remaining ? fmtEta(remaining / shownSpeed) : (pct >= 99.9 ? '即将完成' : '—'))), isStalled);
+      const label = ariaState ? `aria2 ${ariaState}` : 'aria2';
+      setStat('conn', `${data.connections || '0'} · ${label}`);
+      text.textContent = `${pct.toFixed(1)}% · ${fmtSize(data.downloaded)} / ${data.total ? fmtSize(data.total) : '?'} · ${shownSpeed ? fmtSize(shownSpeed) + '/s' : ''}`;
       // Backend now reports total on-disk progress (same basis as the model
       // list), so use the same "已完成" wording for consistency.
       if (badgeEl) { badgeEl.textContent = `已完成 ${pct.toFixed(1)}%`; badgeEl.classList.add('active'); }
@@ -297,14 +372,21 @@ function setupProgress(area, fill, text, options = {}) {
       if (data.line && text.dataset.lastProgress !== 'done') {
         text.textContent = data.line;
         if (badgeEl && badgeEl.textContent === '准备中') badgeEl.textContent = data.line.length > 24 ? data.line.slice(0, 24) + '…' : data.line;
+        // A rate-limit / expired-URL warning should also surface in the stats row.
+        if (/限流|过期|expired|403|429/i.test(data.line)) setStat('eta', '⚠ ' + data.line.slice(0, 16), true);
       }
     } else if (e === 'done') {
+      clearInterval(stallTimer);
       text.dataset.lastProgress = 'done';
       fill.style.width = '100%';
       text.textContent = '✓ 下载完成';
+      setStat('speed', '完成');
+      setStat('eta', '已完成');
       if (badgeEl) { badgeEl.textContent = '完成'; badgeEl.classList.add('active'); }
     } else if (e === 'error') {
+      clearInterval(stallTimer);
       text.textContent = '✗ 错误: ' + data.message;
+      setStat('eta', '✗ 失败', true);
       if (badgeEl) { badgeEl.textContent = '失败'; badgeEl.classList.remove('active'); }
     }
   };
@@ -939,6 +1021,8 @@ async function refreshPaths() {
     const info = await invoke('get_paths');
     $('storageEnginePath').value = info.enginesDir || '';
     $('storageModelPath').value = info.modelsDir || '';
+    if ($('storageHfToken')) $('storageHfToken').value = info.hfToken || '';
+    if ($('storageMaxConn')) $('storageMaxConn').value = info.maxConnections || 8;
     $('enginePathInfo').innerHTML = `当前生效目录：<span class="effective">${info.effectiveEnginesDir}</span>` +
       (info.enginesCustom ? '<span class="badge">自定义</span>' : '<span class="badge">默认</span>');
     $('modelPathInfo').innerHTML = `当前生效目录：<span class="effective">${info.effectiveModelsDir}</span>` +
@@ -962,7 +1046,9 @@ async function savePaths() {
     const modelsDir = $('storageModelPath').value.trim();
     if (enginesDir) await invoke('ensure_dir', { path: enginesDir });
     if (modelsDir) await invoke('ensure_dir', { path: modelsDir });
-    await invoke('set_paths', { enginesDir, modelsDir });
+    const hfToken = $('storageHfToken') ? $('storageHfToken').value.trim() : '';
+    const maxConn = $('storageMaxConn') ? parseInt($('storageMaxConn').value, 10) : 8;
+    await invoke('set_paths', { enginesDir, modelsDir, hfToken, maxConnections: isNaN(maxConn) ? 8 : maxConn });
     toast('存储设置已保存');
     refreshPaths();
     refreshEngines();
@@ -973,7 +1059,13 @@ async function savePaths() {
 
 async function resetPaths() {
   try {
-    await invoke('set_paths', { enginesDir: '', modelsDir: '' });
+    // Keep download settings (token / connections) — reset only the paths.
+    await invoke('set_paths', {
+      enginesDir: '',
+      modelsDir: '',
+      hfToken: $('storageHfToken') ? $('storageHfToken').value.trim() : '',
+      maxConnections: $('storageMaxConn') ? (parseInt($('storageMaxConn').value, 10) || 8) : 8,
+    });
     toast('已恢复默认目录');
     refreshPaths();
     refreshEngines();
@@ -1132,45 +1224,77 @@ async function refreshEmbStatus() {
     const info = $('embStatusInfo');
     const healthEl = $('embHealth');
 
+    // Rust serializes EmbeddingStatus with camelCase: openaiBaseUrl / modelId.
+    // Accept snake_case too so an older backend build still renders correctly.
+    const baseUrl = s.openaiBaseUrl ?? s.openai_base_url ?? '';
+    const modelId = s.modelId ?? s.model_id ?? '';
+    const modeLabel = s.mode === 'onnx' ? 'ONNX 真实向量'
+      : s.mode === 'fallback' ? '哈希降级（非语义）' : '';
     if (s.running) {
       tag.textContent = '运行中';
       tag.className = 'tag ok';
-      info.textContent = `PID ${s.pid} · ${s.model_id}`;
+      info.textContent = `PID ${s.pid ?? '—'} · 端口 ${s.port ?? '—'} · ${modelId || '未指定模型'}`;
       if (s.health === 'healthy') {
-        healthEl.textContent = '✓ 健康';
+        healthEl.textContent = '✓ 健康' + (modeLabel ? ` · ${modeLabel}` : '');
         healthEl.style.color = 'var(--green)';
       } else if (s.health) {
-        healthEl.textContent = s.health;
+        healthEl.textContent = s.health + (modeLabel ? ` · ${modeLabel}` : '');
         healthEl.style.color = 'var(--amber)';
       } else {
         healthEl.textContent = '等待首次响应…';
         healthEl.style.color = '';
       }
-      $('embBaseUrl').textContent = s.openai_base_url;
-      $('embModelId').textContent = s.model_id;
     } else {
       tag.textContent = '已停止';
       tag.className = 'tag';
       info.textContent = '侧车未运行';
       healthEl.textContent = '—';
       healthEl.style.color = '';
-      $('embBaseUrl').textContent = '—';
-      $('embModelId').textContent = s.model_id || '—';
     }
+    // Always show the configured endpoint/model, even when stopped, so the
+    // user can see what would be used instead of three mysterious dashes.
+    $('embBaseUrl').textContent = baseUrl || '—';
+    $('embModelId').textContent = modelId || '—';
   } catch (e) {
     $('embStatusInfo').textContent = '查询失败: ' + e;
   }
 }
 
 $('btnEmbStart').addEventListener('click', async () => {
-  const model = $('embModelInput').value.trim();
+  const model = $('embModelInput').value.trim() || 'embeddinggemma-300m-q4';
+  const btn = $('btnEmbStart');
+  btn.disabled = true;
+  btn.textContent = '启动中…';
   try {
-    const s = await invoke('start_embedding_sidecar', { modelId: model || undefined });
-    toast('Embedding 服务已启动');
+    await invoke('start_embedding_sidecar', { modelId: model, download: true });
+    toast('Embedding 服务已启动（首次下载时健康状态稍后刷新）');
     refreshEmbStatus();
   } catch (e) {
     toast('启动失败: ' + e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '启动';
   }
+});
+
+// One-click model install/switch from the recommended list. Missing models
+// are downloaded from the official HF ONNX repo by the sidecar itself.
+document.querySelectorAll('[data-emb-model]').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const model = btn.dataset.embModel;
+    $('embModelInput').value = model;
+    toast('正在切换到 ' + model + '…');
+    try {
+      await invoke('stop_embedding_sidecar');
+    } catch (_) { /* not running is fine */ }
+    try {
+      await invoke('start_embedding_sidecar', { modelId: model, download: true });
+      toast('已切换并启动: ' + model);
+    } catch (e) {
+      toast('切换失败: ' + e);
+    }
+    refreshEmbStatus();
+  });
 });
 
 $('btnEmbStop').addEventListener('click', async () => {
@@ -1206,15 +1330,21 @@ async function testEmb() {
   resultEl.className = 'api-result';
   vecEl.classList.add('hidden');
   try {
-    const port = 6001; // default; read from status if needed
-    const resp = await fetch(`http://127.0.0.1:${port}/v1/embeddings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input: text, model: 'default' }),
+    // Go through Tauri: WebView fetch to loopback is restricted by the app
+    // capabilities and can fail with "TypeError: Failed to fetch" even when
+    // the sidecar is healthy. Rust uses reqwest + no_proxy (see api.rs).
+    const data = await invoke('test_embedding', {
+      input: text,
+      model: $('embModelInput').value.trim() || undefined,
     });
-    const data = await resp.json();
-    resultEl.textContent = JSON.stringify({ object: data.object, model: data.model, num_embeddings: data.data.length }, null, 2);
-    vecEl.textContent = '向量维度: ' + (data.data[0]?.embedding?.length ?? '?') + '\n前 20 个值: ' + JSON.stringify(data.data[0]?.embedding?.slice(0, 20));
+    resultEl.textContent = JSON.stringify({
+      object: data.object,
+      model: data.model,
+      count: data.count,
+      usage: data.usage,
+    }, null, 2);
+    vecEl.textContent = '向量维度: ' + data.dimension
+      + '\n前 20 个值: ' + JSON.stringify(data.first20);
     vecEl.classList.remove('hidden');
   } catch (e) {
     resultEl.textContent = '请求失败（请确认侧车已启动）: ' + e;

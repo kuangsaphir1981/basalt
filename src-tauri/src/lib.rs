@@ -69,6 +69,7 @@ pub fn run() {
             embedding::stop_embedding_sidecar,
             embedding::get_embedding_status,
             embedding::reload_embedding_model,
+            embedding::test_embedding,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

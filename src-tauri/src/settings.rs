@@ -14,6 +14,11 @@ pub struct PathsInfo {
     /// Effective (resolved) paths actually used by the app.
     pub effective_engines_dir: String,
     pub effective_models_dir: String,
+    /// HuggingFace token (masked? no — returned as-is so the field can be
+    /// redisplayed; it is stored locally only).
+    pub hf_token: String,
+    /// Max aria2 connections per server.
+    pub max_connections: u32,
 }
 
 pub fn load_settings(data_dir: &std::path::Path) -> Settings {
@@ -35,9 +40,11 @@ pub async fn get_paths(state: State<'_, AppState>) -> Result<PathsInfo, String> 
         models_dir: settings.models_dir.clone(),
         engines_custom: !settings.engines_dir.is_empty(),
         models_custom: !settings.models_dir.is_empty(),
-        effective_engines_dir: state.engines_dir().to_string_lossy().to_string(),
-        effective_models_dir: state.models_dir().to_string_lossy().to_string(),
-    })
+            effective_engines_dir: state.engines_dir().to_string_lossy().to_string(),
+            effective_models_dir: state.models_dir().to_string_lossy().to_string(),
+            hf_token: settings.hf_token.clone(),
+            max_connections: settings.max_connections,
+        })
 }
 
 #[tauri::command]
@@ -45,6 +52,8 @@ pub async fn set_paths(
     state: State<'_, AppState>,
     engines_dir: Option<String>,
     models_dir: Option<String>,
+    hf_token: Option<String>,
+    max_connections: Option<u32>,
 ) -> Result<PathsInfo, String> {
     {
         let mut settings = state.settings.lock().map_err(|e| e.to_string())?;
@@ -53,6 +62,12 @@ pub async fn set_paths(
         }
         if let Some(v) = models_dir {
             settings.models_dir = v.trim().to_string();
+        }
+        if let Some(v) = hf_token {
+            settings.hf_token = v.trim().to_string();
+        }
+        if let Some(v) = max_connections {
+            settings.max_connections = v.clamp(1, 16);
         }
         let json = serde_json::to_string_pretty(&*settings).map_err(|e| e.to_string())?;
         std::fs::write(state.settings_path(), json).map_err(|e| e.to_string())?;

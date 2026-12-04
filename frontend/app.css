@@ -206,6 +206,20 @@ h1 { font-size: 22px; font-weight: 600; margin-bottom: 8px; }
   background: var(--accent); border-radius: 6px;
   transition: width .3s ease;
 }
+.progress-stats {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+  margin-top: 10px;
+}
+.progress-stats > div {
+  background: rgba(127, 127, 127, 0.08); border-radius: 6px;
+  padding: 6px 9px; min-width: 0;
+}
+.stat-label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 3px; }
+.progress-stats strong {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.progress-stats strong.warn { color: var(--amber); }
 .progress-panel .progress-text {
   margin-top: 8px; font-size: 12px; color: var(--muted);
   font-family: "Cascadia Code", Consolas, monospace;

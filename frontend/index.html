@@ -130,6 +130,12 @@
             <span class="progress-badge" id="modelProgressBadge" title="文件整体下载进度（与已下载模型列表一致）">准备中</span>
           </div>
           <div class="progress-bar"><div class="progress-fill" id="modelFill"></div></div>
+          <div class="progress-stats">
+            <div><span class="stat-label">下载速度</span><strong data-stat="speed">—</strong></div>
+            <div><span class="stat-label">已下载 / 总大小</span><strong data-stat="size">—</strong></div>
+            <div><span class="stat-label">预估剩余时间</span><strong data-stat="eta">—</strong></div>
+            <div><span class="stat-label">连接 / 引擎</span><strong data-stat="conn">—</strong></div>
+          </div>
           <div class="progress-text" id="modelProgressText">等待下载开始...</div>
         </div>
         <div class="scan-bar">
@@ -423,12 +429,75 @@
           </div>
           <div class="form-row">
             <label>模型 ID / 路径</label>
-            <input type="text" id="embModelInput" value="all-MiniLM-L6-v2" placeholder="all-MiniLM-L6-v2 或 /绝对/路径" />
+            <input type="text" id="embModelInput" list="embModelChoices" value="embeddinggemma-300m-q4" placeholder="embeddinggemma-300m-q4 或 /绝对/路径" />
+            <datalist id="embModelChoices">
+              <option value="embeddinggemma-300m-q4">768 维 · 100+ 语言 · 默认推荐</option>
+              <option value="bge-m3">1024 维 · BGE-M3 多语言旗舰</option>
+              <option value="multilingual-e5-large">1024 维 · E5 多语言大型</option>
+              <option value="bge-small-en-v1.5">384 维 · BGE 小型英文</option>
+              <option value="bge-base-en-v1.5">768 维 · BGE 基础英文</option>
+              <option value="all-MiniLM-L6-v2">384 维 · MiniLM 英文通用</option>
+            </datalist>
           </div>
-          <div class="field-hint">默认 all-MiniLM-L6-v2（384维·93M参数）。输入 HuggingFace repo ID 时会自动下载；也可填本地 model.onnx 所在目录。切换后需重启生效。</div>
+          <div class="field-hint">默认 EmbeddingGemma（300M·Q4·768维·100+语言·2048 token）。已在本机预装；切换到其他模型时若本地缺失，侧车会自动从 HuggingFace 下载所需 ONNX 与分词器文件。未找到模型时使用「哈希降级模式」——服务正常但向量不具备语义相似度。</div>
           <div class="card-actions" style="margin-top:12px">
             <button class="btn ghost" id="btnEmbSwitch">切换并重启</button>
           </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">推荐下载列表</div>
+              <div class="card-sub">按你的多语言工作负载排序；点击即可设为默认并自动下载缺失文件</div>
+            </div>
+          </div>
+          <div class="req-table-wrap">
+            <table class="req-table">
+              <thead>
+                <tr><th>模型</th><th>语言</th><th>维度 / 上下文</th><th>体积</th><th>说明</th><th></th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>EmbeddingGemma</strong><br><code>embeddinggemma-300m-q4</code></td>
+                  <td>100+ 语言</td><td>768 维 · 2K</td><td>≈197 MB</td>
+                  <td>Google 300M 多语言模型，Q4 量化；默认推荐，已预装</td>
+                  <td><button class="btn mini primary" data-emb-model="embeddinggemma-300m-q4">设为默认</button></td>
+                </tr>
+                <tr>
+                  <td><strong>BGE-M3</strong><br><code>bge-m3</code></td>
+                  <td>100+ 语言（中文强）</td><td>1024 维 · 8K</td><td>≈2.2 GB</td>
+                  <td>稠密/稀疏/多向量检索旗舰，适合企业级 RAG 知识库</td>
+                  <td><button class="btn mini" data-emb-model="bge-m3">下载切换</button></td>
+                </tr>
+                <tr>
+                  <td><strong>Multilingual-E5</strong><br><code>multilingual-e5-large</code></td>
+                  <td>100+ 语言</td><td>1024 维 · 512</td><td>≈2.1 GB</td>
+                  <td>经典跨语言检索模型，中英文混合语料表现稳定</td>
+                  <td><button class="btn mini" data-emb-model="multilingual-e5-large">下载切换</button></td>
+                </tr>
+                <tr>
+                  <td><strong>BGE Small EN</strong><br><code>bge-small-en-v1.5</code></td>
+                  <td>英文</td><td>384 维 · 512</td><td>≈127 MB</td>
+                  <td>轻量英文检索，内存占用低</td>
+                  <td><button class="btn mini" data-emb-model="bge-small-en-v1.5">下载切换</button></td>
+                </tr>
+                <tr>
+                  <td><strong>BGE Base EN</strong><br><code>bge-base-en-v1.5</code></td>
+                  <td>英文</td><td>768 维 · 512</td><td>≈416 MB</td>
+                  <td>英文通用检索，精度高于 small</td>
+                  <td><button class="btn mini" data-emb-model="bge-base-en-v1.5">下载切换</button></td>
+                </tr>
+                <tr>
+                  <td><strong>MiniLM-L6</strong><br><code>all-MiniLM-L6-v2</code></td>
+                  <td>英文为主</td><td>384 维 · 512</td><td>≈86 MB</td>
+                  <td>原默认模型；速度快但多语言能力弱，仅作兼容保留</td>
+                  <td><button class="btn mini" data-emb-model="all-MiniLM-L6-v2">下载切换</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="field-hint" style="margin-top:10px">说明：下载走 HuggingFace 官方 ONNX 仓库，使用标准库 HTTP 客户端，不依赖 huggingface_hub；设置页填写的 HF_TOKEN 会自动传入以降低限流风险。Qwen3-Embedding 等多语言模型需要额外的池化适配，暂未列入一键安装。</div>
         </div>
 
         <div class="card" style="margin-top:16px">
@@ -440,7 +509,7 @@
           </div>
           <div class="form-row">
             <label>测试文本</label>
-            <input type="text" id="embTestText" value="Hello world, this is a test." />
+            <input type="text" id="embTestText" value="你好，世界！这是一次多语言测试。" />
           </div>
           <div class="card-actions">
             <button class="btn primary" id="btnEmbTest">生成 Embedding</button>
@@ -495,6 +564,24 @@
               <input type="text" id="storageModelPath" placeholder="例如 D:\\Basalt\\models" />
               <button class="btn ghost" id="btnPickModel">浏览...</button>
             </div>
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="card-head">
+            <div>
+              <div class="card-title">下载加速与限流保护</div>
+              <div class="card-sub">HuggingFace 对匿名下载限流严格；配置 Token 可大幅提升稳定性</div>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>HuggingFace Token（可选，留空则匿名下载）</label>
+            <input type="password" id="storageHfToken" placeholder="hf_xxxxxxxx...（在 huggingface.co/settings/tokens 创建只读 Token）" autocomplete="off" />
+            <div class="field-hint">匿名下载容易被限流（429）甚至临时封 IP。填入免费账号的 Read Token 后，下载走认证通道，几乎不会被限流。Token 仅保存在本机。</div>
+          </div>
+          <div class="form-row">
+            <label>最大连接数（1~16，默认 8）</label>
+            <input type="number" id="storageMaxConn" min="1" max="16" value="8" />
+            <div class="field-hint">HuggingFace 官方默认 4，8 是速度与稳定性的平衡。连接数过高会触发 CDN 风控；遇到限流时建议降到 4 并配置 Token。</div>
           </div>
         </div>
         <div class="card-actions">

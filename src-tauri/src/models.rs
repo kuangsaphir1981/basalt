@@ -83,6 +83,50 @@ pub fn model_presets() -> Vec<ModelPreset> {
                 ModelVariant { id: "ds-nvfp4".into(), label: "NVFP4（旗舰）".into(), file: "DeepSeek-V4.1-Flash-1017-NVFP4.basalt".into(), size_gb: 428.4, note: "428GB，需多卡".into() },
             ],
         },
+        // ---- Added 2026-12-04: the remaining 4 repos shown on the user's
+        // HuggingFace page. Filenames AND byte sizes verified via HF API. ----
+        ModelPreset {
+            id: "qwen36-35b-a3b".into(),
+            name: "Qwen3.6-35B-A3B".into(),
+            repo: "jesdga/Qwen3.6-35B-A3B-Basalt".into(),
+            context: "详见模型卡".into(),
+            vram_hint: "约 24GB 显存 / 大内存".into(),
+            variants: vec![
+                ModelVariant { id: "qwen36-nvfp4".into(), label: "NVFP4".into(), file: "Qwen3.6-35B-A3B-NVFP4.basalt".into(), size_gb: 22.64, note: "22.64GB，MoE 稀疏激活".into() },
+            ],
+        },
+        ModelPreset {
+            id: "gemma4".into(),
+            name: "Gemma 4".into(),
+            repo: "jesdga/Gemma-4-Basalt".into(),
+            context: "详见模型卡".into(),
+            vram_hint: "12B 约 16GB / 31B 约 32GB".into(),
+            variants: vec![
+                ModelVariant { id: "gemma4-12b-f8".into(), label: "12B-it-F8（最小）".into(), file: "Gemma-4-12B-it-F8.basalt".into(), size_gb: 14.39, note: "14.39GB，单卡 16GB 可跑".into() },
+                ModelVariant { id: "gemma4-26b-nvfp4".into(), label: "26B-A4B-it NVFP4-F8".into(), file: "Gemma-4-26B-A4B-it-NVFP4-F8.basalt".into(), size_gb: 18.43, note: "18.43GB，MoE 稀疏激活".into() },
+                ModelVariant { id: "gemma4-31b-nvfp4".into(), label: "31B-it NVFP4-F8（最大）".into(), file: "Gemma-4-31B-it-NVFP4-F8.basalt".into(), size_gb: 26.13, note: "26.13GB，需 32GB 显存/内存".into() },
+            ],
+        },
+        ModelPreset {
+            id: "hy4-flash".into(),
+            name: "Hy4-flash".into(),
+            repo: "jesdga/Hy4-flash-Basalt".into(),
+            context: "详见模型卡".into(),
+            vram_hint: "多卡 / 超大内存（单文件约 159GB）".into(),
+            variants: vec![
+                ModelVariant { id: "hy4-nvfp4".into(), label: "NVFP4".into(), file: "Hy4-flash-NVFP4.basalt".into(), size_gb: 158.75, note: "⚠ 158.75GB，下载前请确认磁盘空间".into() },
+            ],
+        },
+        ModelPreset {
+            id: "qwen38-27b-quasar-ninfer".into(),
+            name: "Qwen3.8-27B-QUASAR (NInfer)".into(),
+            repo: "jesdga/Qwen3.8-27B-QUASAR-DFlash2-nvfp4-NInfer".into(),
+            context: "详见模型卡".into(),
+            vram_hint: "需 NInfer 运行时".into(),
+            variants: vec![
+                ModelVariant { id: "qwen38-quasar-ninfer".into(), label: "NInfer 包（19.62GB）".into(), file: "qwen3_8_27b_quasar.ninfer".into(), size_gb: 19.62, note: "⚠ NInfer 格式，非 .basalt；桌面版暂不能直接加载，仅供下载".into() },
+            ],
+        },
     ]
 }
 
@@ -160,10 +204,12 @@ fn guess_name(file_name: &str) -> String {
     let known = [
         ("flash-next", "Qwen3.8-Flash-Next"),
         ("qwen3.8", "Qwen3.8"),
+        ("qwen3.6", "Qwen3.6-35B-A3B"),
         ("deepseek", "DeepSeek-V4.1-Flash"),
         ("inkling", "Inkling 2 Mini"),
         ("hy4", "Hy4-flash"),
         ("gemma", "Gemma 4"),
+        ("quasar", "Qwen3.8-27B-QUASAR (NInfer)"),
         ("ernie", "ERNIE-5.5-Flash"),
         ("glm", "GLM-5.3-Flash"),
     ];
@@ -187,9 +233,35 @@ pub async fn list_downloaded_models(state: State<'_, AppState>) -> Result<Vec<Do
     let mut result: Vec<DownloadedModel> = Vec::new();
     for path in files {
         let actual_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let size = actual_bytes as f64 / 1024.0 / 1024.0 / 1024.0;
         let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         let (valid, declared) = read_basalt_header(&path);
+
+        // AUTHORITATIVE progress from aria2's piece bitfield (`.aria2` file).
+        // NEVER use `actual_bytes / declared` here: with `--file-allocation=none`
+        // the data file is SPARSE and its logical length jumps to ~90% within
+        // seconds of starting, so that formula reports a fake 90% when only
+        // ~1% of pieces are actually written. The bitfield counts real pieces
+        // and survives app restarts / downloads started elsewhere.
+        let aria_ratio = crate::downloader::aria2_control_progress(&path);
+        let progress = if let Some(ratio) = aria_ratio {
+            ratio * 100.0
+        } else if declared > 0 {
+            // No control file: either complete (file deleted its .aria2 on
+            // success) or downloaded by a single-stream tool, where logical
+            // length IS the real byte count.
+            (actual_bytes as f64 / declared as f64 * 100.0).min(100.0)
+        } else if valid {
+            100.0
+        } else {
+            0.0
+        };
+        // Report the bytes actually written, not the sparse logical length.
+        let reported_bytes = if declared > 0 {
+            (declared as f64 * (progress / 100.0)) as u64
+        } else {
+            actual_bytes
+        };
+        let size = reported_bytes as f64 / 1024.0 / 1024.0 / 1024.0;
 
         // Determine completeness: file size must reach the header's declared
         // size AND the data must not be torn. A header can be present on a
@@ -209,10 +281,9 @@ pub async fn list_downloaded_models(state: State<'_, AppState>) -> Result<Vec<Do
             let suspicious = looks_done && crate::downloader::detect_zero_holes(&path).0;
             (looks_done && !suspicious, if valid { 100.0 } else { 0.0 })
         } else {
-            let p = (actual_bytes as f64 / declared as f64 * 100.0).min(100.0);
             let size_ok = actual_bytes >= declared;
             let suspicious = size_ok && crate::downloader::detect_zero_holes(&path).0;
-            (valid && size_ok && !suspicious, p)
+            (valid && size_ok && !suspicious, progress)
         };
 
         // Find matching preset by exact variant filename first, then by repo prefix.

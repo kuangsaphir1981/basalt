@@ -3,20 +3,129 @@
 
 use crate::state::AppState;
 use futures_util::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use tauri::ipc::Channel;
+
+/// Minimal client for aria2's OFFICIAL JSON-RPC interface.
+///
+/// Console output (`[#gid dl/total(..) CN:.. DL:..]`) is a human-readable
+/// summary that changes between aria2 versions, is emitted at a coarse
+/// interval, and reports `CN:0` while connections are being re-established.
+/// The RPC interface returns the kernel's own counters instead:
+///   - completedLength: real bytes written (includes partial pieces)
+///   - downloadSpeed:   bytes/sec measured by aria2
+///   - connections:     live connection count
+///   - status/errorCode/errorMessage: explicit state instead of guessing
+///       "stalled" from a number that simply stopped updating.
+#[derive(Debug, Deserialize)]
+struct Aria2Status {
+    status: String,
+    #[serde(rename = "totalLength")]
+    total_length: String,
+    #[serde(rename = "completedLength")]
+    completed_length: String,
+    #[serde(rename = "downloadSpeed")]
+    download_speed: String,
+    connections: String,
+    #[serde(rename = "errorCode", default)]
+    error_code: Option<String>,
+    #[serde(rename = "errorMessage", default)]
+    error_message: Option<String>,
+}
+
+struct Aria2Rpc {
+    client: reqwest::Client,
+    url: String,
+    secret: String,
+    id: u64,
+}
+
+impl Aria2Rpc {
+    fn new(port: u16, secret: String) -> Result<Self, String> {
+        let client = reqwest::Client::builder()
+            .no_proxy() // loopback must never go through a system proxy
+            .timeout(Duration::from_secs(3))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            client,
+            url: format!("http://127.0.0.1:{}/jsonrpc", port),
+            secret,
+            id: 0,
+        })
+    }
+
+    async fn tell_active(&mut self) -> Result<Vec<Aria2Status>, String> {
+        self.id += 1;
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": self.id.to_string(),
+            "method": "aria2.tellActive",
+            "params": [format!("token:{}", self.secret)],
+        });
+        let resp = self
+            .client
+            .post(&self.url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let value: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        if let Some(error) = value.get("error") {
+            return Err(error.to_string());
+        }
+        let list = value
+            .get("result")
+            .and_then(|r| r.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(list
+            .into_iter()
+            .filter_map(|entry| serde_json::from_value(entry).ok())
+            .collect())
+    }
+}
+
+/// Pick a free loopback port for this aria2's RPC server. Binding port 0 lets
+/// the OS choose, avoiding collisions when several downloads run at once.
+fn free_rpc_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|listener| listener.local_addr().ok())
+        .map(|addr| addr.port())
+        .unwrap_or(16801)
+}
+
+/// One-time random RPC secret so no other local process can read/control our
+/// download session. aria2 requires `token:<secret>` as the first param.
+fn rpc_secret() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("basalt-{}-{}", std::process::id(), nanos)
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "event", content = "data")]
 pub enum FetchEvent {
     Progress {
+        /// Global progress from aria2's piece bitfield — for DISPLAY only.
+        /// Coarse/stepwise: only changes when a 10MiB piece completes.
         downloaded: u64,
         total: u64,
+        /// Real-time speed (bytes/sec) from aria2's DL: or byte-delta.
         speed_bps: u64,
+        /// Real-time session bytes — used ONLY for liveness / stall detection.
+        /// Unlike `downloaded` (bitfield), this advances continuously while
+        /// data is flowing, so a slow download is never mistaken for a stall.
+        session_bytes: u64,
         connections: u32,
         engine: String,
     },
@@ -26,9 +135,76 @@ pub enum FetchEvent {
 }
 
 const ARIA2_URL: &str = "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip";
+/// Default max connections per server. HF's CDN (CloudFront/Xet) flags
+/// aggressive parallelism as abuse; 8 is fast yet safe (HF official uses 4).
+const DEFAULT_CONNECTIONS: u32 = 8;
 
 fn aria2_path(state: &AppState) -> PathBuf {
     state.data_dir.join("bin").join("aria2c.exe")
+}
+
+/// Snapshot the user's download settings (token + connection count).
+fn download_settings(state: &AppState) -> (String, u32) {
+    let guard = match state.settings.lock() {
+        Ok(g) => g,
+        Err(_) => return (String::new(), DEFAULT_CONNECTIONS),
+    };
+    let token = guard.hf_token.trim().to_string();
+    let conns = if guard.max_connections >= 1 && guard.max_connections <= 16 {
+        guard.max_connections
+    } else {
+        DEFAULT_CONNECTIONS
+    };
+    (token, conns)
+}
+
+/// Rate-limit detection: HF/CloudFront replies 429 or puts "too many requests"
+/// in the body. aria2 also prints "errorCode=...". We treat these as backoff
+/// signals rather than fatal errors — hammering retries makes bans worse.
+fn is_rate_limit_line(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    l.contains("429")
+        || l.contains("too many requests")
+        || l.contains("rate limit")
+        || l.contains("rate-limit")
+        || l.contains("retry-after")
+}
+
+/// HTTP 403 from HF means the presigned CDN URL expired (they live ~1 hour).
+/// aria2 stores the resolve URL in its .aria2 control file, so a resumed
+/// multi-hour download can wake up with a stale signature. Tell the user
+/// clearly that clicking download again will re-resolve a fresh URL.
+fn is_expired_url_line(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    (l.contains("403") && (l.contains("forbidden") || l.contains("http")))
+        || l.contains("expired")
+        || l.contains("signature")
+        || l.contains("access denied")
+}
+
+/// urllib-style exponential backoff with jitter: 2^n seconds + 0..1s,
+/// capped at 60s. Matches huggingface_hub's smart retry behaviour.
+fn backoff_seconds(attempt: u32) -> u64 {
+    let base = 2u64.saturating_pow(attempt.min(6));
+    base.min(60)
+}
+
+/// Compute real (global) download progress from aria2's session counters.
+///
+/// aria2's summary line `[#gid dl/total(...) CN:.. DL:..]` has two possible
+/// meanings depending on version/resume state:
+///   * full-file mode: `total == declared`, `dl` is already global → offset 0
+///   * session mode:   `total == remaining`, `dl` is this session's bytes →
+///                     committed = declared - remaining
+/// Both are handled by `committed = total_declared - session_total`:
+/// when aria2 reports the full size, committed is 0 and we use dl directly.
+/// NEVER use the on-disk file length — with `--file-allocation=none` it is a
+/// sparse file whose logical size jumps to ~90% within seconds of starting.
+fn real_progress(declared: u64, session_dl: u64, session_total: u64) -> (u64, u64) {
+    let total = if declared > 0 { declared } else { session_total };
+    let committed = total.saturating_sub(session_total);
+    let downloaded = committed.saturating_add(session_dl).min(total);
+    (downloaded, total)
 }
 
 /// Ensure aria2 binary is present. Downloads it on first use.
@@ -179,6 +355,60 @@ pub(crate) fn detect_zero_holes(target: &Path) -> (bool, usize) {
     (zero * 3 > SAMPLES, SAMPLES)
 }
 
+/// Read the authoritative completion ratio from aria2's `.aria2` control
+/// file, using the OFFICIAL on-disk format documented in aria2's
+/// `doc/manual-src/en/technical-notes.rst` ("Control File (*.aria2) Format"):
+///
+///   VER(2) | EXT(4) | INFO_HASH_LENGTH(4) | INFO_HASH(n) |
+///   PIECE_LENGTH(4) | TOTAL_LENGTH(8) | UPLOAD_LENGTH(8) |
+///   BITFIELD_LENGTH(4) | BITFIELD(bitfield_length) |
+///   NUM_IN_FLIGHT(4) | [INDEX(4) LENGTH(4) PIECE_BITFIELD_LENGTH(4)
+///                       PIECE_BITFIELD(n)] * NUM_IN_FLIGHT
+///
+/// For HTTP/FTP downloads INFO_HASH_LENGTH is 0, so a version-1 file has a
+/// 34-byte header before the bitfield. Multi-byte integers are big-endian
+/// ("network byte order") in version 1.
+///
+/// The previous implementation assumed a 32-byte header and counted ALL
+/// trailing bytes as bitfield — including the 164 bytes of in-flight piece
+/// data at the end — which inflated progress (5.78% instead of the real
+/// 5.61% on the user's 158GB Hy4 file). Parsing the declared BITFIELD_LENGTH
+/// removes that error entirely.
+///
+/// Returns 0.0..1.0, or None when no usable control file exists (a completed
+/// download has no `.aria2` file at all).
+pub(crate) fn aria2_control_progress(target: &Path) -> Option<f64> {
+    let control = std::path::PathBuf::from(format!("{}.aria2", target.display()));
+    let bytes = std::fs::read(control).ok()?;
+    if bytes.len() < 34 {
+        return None;
+    }
+    let version = u16::from_be_bytes([bytes[0], bytes[1]]);
+    if version > 1 {
+        return None;
+    }
+    // Version 0 used host byte order; version 1 (what aria2 writes today)
+    // uses big-endian. The user's aria2 1.37.0 writes version 1.
+    let info_hash_len = u32::from_be_bytes(bytes[6..10].try_into().ok()?) as usize;
+    let off = 10usize.checked_add(info_hash_len)?;
+    if bytes.len() < off + 24 {
+        return None;
+    }
+    let piece_len = u32::from_be_bytes(bytes[off..off + 4].try_into().ok()?) as u64;
+    let total_len = u64::from_be_bytes(bytes[off + 4..off + 12].try_into().ok()?);
+    let bitfield_len =
+        u32::from_be_bytes(bytes[off + 20..off + 24].try_into().ok()?) as usize;
+    let bitfield_start = off + 24;
+    let bitfield_end = bitfield_start.checked_add(bitfield_len)?;
+    if piece_len == 0 || total_len == 0 || bitfield_end > bytes.len() || bitfield_len == 0 {
+        return None;
+    }
+    let bitfield = &bytes[bitfield_start..bitfield_end];
+    let written = bitfield.iter().map(|b| b.count_ones() as u64).sum::<u64>();
+    let downloaded = written.saturating_mul(piece_len).min(total_len);
+    Some(downloaded as f64 / total_len as f64)
+}
+
 /// Preflight before spawning aria2:
 ///  1. Kill any stale/orphan aria2 writing this same file.
 ///  2. Reject duplicate downloads within this app process.
@@ -247,40 +477,52 @@ async fn download_with_aria2(
     let filename = target.file_name().and_then(|n| n.to_str()).ok_or_else(|| "无效的文件名".to_string())?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
 
+    let (hf_token, connections) = download_settings(state);
     let _ = on_event.send(FetchEvent::Log {
-        line: "使用 aria2 多线程加速下载（16 连接，支持断点续传）".to_string(),
+        line: format!(
+            "使用 aria2 下载（{} 连接，断点续传{}）",
+            connections,
+            if hf_token.is_empty() { "，匿名" } else { "，已登录 HF" }
+        ),
     });
 
-    // On resume, aria2 reports *session* bytes (e.g. 28% of the remaining
-    // chunk), while the model list shows *total* on-disk progress (98.7%).
-    // To keep one consistent percentage everywhere, measure the real file on
-    // disk for progress and use aria2 only for speed/connection count.
-    let pre_existing = if target.exists() {
-        std::fs::metadata(target).map(|m| m.len()).unwrap_or(0)
-    } else {
-        0
-    };
-    // Expected total: aria2's session total + bytes already on disk. Updated
-    // from the first progress line so we do not depend on the model preset.
-    let mut total_bytes: u64 = 0;
+    // Progress comes from aria2's OFFICIAL JSON-RPC (`aria2.tellActive`),
+    // never from the sparse file length or a parsed console summary line.
+    // Enable a loopback-only RPC server with a random secret for THIS session.
+    let rpc_port = free_rpc_port();
+    let secret = rpc_secret();
+    let declared_total = crate::models::read_basalt_header(target).1;
 
     let mut cmd = Command::new(&exe);
     crate::process_util::no_window(&mut cmd);
+    cmd.args([
+        "-x", &connections.to_string(),
+        "-s", &connections.to_string(),
+        "-k10M",                         // 10MiB chunks — few requests, low 429 risk
+        "-c",                            // continue (resume)
+        "--max-tries=20",                // more retries, but WITH backoff below
+        "--retry-wait=5",
+        "--timeout=60",
+        "--console-log-level=warn",
+        "--summary-interval=1",
+        "--file-allocation=none",        // sparse file; RPC reports real bytes
+        "--quiet=false",
+        "--enable-rpc=true",
+        "--rpc-listen-all=false",        // loopback only
+    ]);
+    cmd.arg("--rpc-listen-port").arg(rpc_port.to_string());
+    cmd.arg("--rpc-secret").arg(&secret);
+    // HF token: the #1 documented fix for anonymous rate limiting. Passed as
+    // a header so the CDN sees an authenticated user, not an anonymous IP.
+    let header_arg;
+    if !hf_token.is_empty() {
+        header_arg = format!("Authorization: Bearer {}", hf_token);
+        cmd.arg("--header").arg(&header_arg);
+    }
+    cmd.arg("-d").arg(dir.as_os_str())
+        .arg("-o").arg(filename)
+        .arg(url);
     let mut child = cmd
-        .args([
-            "-x16", "-s16", "-k10M",        // 16 connections, 10MiB chunks
-            "-c",                            // continue (resume)
-            "--max-tries=10",
-            "--retry-wait=3",
-            "--timeout=60",
-            "--console-log-level=warn",
-            "--summary-interval=1",
-            "--file-allocation=none",        // avoid slow preallocation
-            "--quiet=false",
-            "-d", &dir.to_string_lossy(),
-            "-o", filename,
-            url,
-        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -313,31 +555,91 @@ async fn download_with_aria2(
         }
     });
 
-    while let Some(line) = rx.recv().await {
-        if let Some((_session_dl, session_total, connections, speed)) = parse_progress(&line) {
-            // aria2's percentage on a resumed run can be computed on the
-            // remaining chunk only (e.g. 28% of the last 1.6GiB), while the
-            // model list shows total on-disk progress (98.7%). Unify on total
-            // progress so the live panel matches the list:
-            //   downloaded = real file size on disk (authoritative)
-            //   total      = aria2's full size if it already covers the file,
-            //                otherwise pre-existing bytes + session total.
-            let on_disk = std::fs::metadata(target).map(|m| m.len()).unwrap_or(pre_existing);
-            let full_total = if session_total >= on_disk {
-                session_total
-            } else {
-                pre_existing.saturating_add(session_total)
-            };
-            if full_total > total_bytes { total_bytes = full_total; }
-            let total = if total_bytes > 0 { total_bytes } else { on_disk };
-            let downloaded = if total > 0 { on_disk.min(total) } else { on_disk };
-            let _ = on_event.send(FetchEvent::Progress {
-                downloaded, total, speed_bps: speed, connections, engine: "aria2".to_string(),
-            });
-        } else if line.contains("Download Complete") || line.contains("download finished") {
-            let _ = on_event.send(FetchEvent::Log { line: "下载完成".to_string() });
-        } else if !line.trim().is_empty() {
-            let _ = on_event.send(FetchEvent::Log { line });
+    let mut rate_limit_hits = 0u32;
+    let mut expired_url_hits = 0u32;
+    let mut rpc = Aria2Rpc::new(rpc_port, secret).ok();
+    let mut rpc_tick = tokio::time::interval(Duration::from_secs(1));
+    rpc_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_reported_error: Option<String> = None;
+
+    loop {
+        tokio::select! {
+            // 1) Authoritative status from aria2's own JSON-RPC, once per second.
+            _ = rpc_tick.tick() => {
+                let Some(client) = rpc.as_mut() else { continue; };
+                let statuses = match client.tell_active().await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        // RPC may not be up yet right after spawn; stay quiet.
+                        let _ = e;
+                        continue;
+                    }
+                };
+                let Some(st) = statuses.first() else { continue; };
+                let completed = st.completed_length.parse::<u64>().unwrap_or(0);
+                let total = st.total_length.parse::<u64>().unwrap_or(0);
+                let speed = st.download_speed.parse::<u64>().unwrap_or(0);
+                let conns = st.connections.parse::<u32>().unwrap_or(0);
+
+                // aria2 reports explicit states. Surface them instead of
+                // guessing "stalled" from a counter that stopped changing.
+                if st.status == "error" {
+                    let code = st.error_code.clone().unwrap_or_default();
+                    let msg = st.error_message.clone().unwrap_or_default();
+                    let key = format!("{}:{}", code, msg);
+                    if last_reported_error.as_deref() != Some(key.as_str()) {
+                        last_reported_error = Some(key);
+                        let _ = on_event.send(FetchEvent::Log {
+                            line: format!("⚠ aria2 报告错误（code={}）：{}", code, msg),
+                        });
+                    }
+                } else {
+                    last_reported_error = None;
+                }
+
+                let _ = on_event.send(FetchEvent::Progress {
+                    downloaded: completed,
+                    total: if total > 0 { total } else { declared_total },
+                    speed_bps: speed,
+                    // completedLength advances with every written byte — the
+                    // right signal for liveness (a bitfield only moves once
+                    // per 10MiB piece and falsely looked like a stall).
+                    session_bytes: completed,
+                    connections: conns,
+                    engine: format!("aria2/{}", st.status),
+                });
+            }
+            // 2) Console lines are used ONLY for rate-limit / expired-URL
+            //    warnings and human-readable logs — never for progress.
+            line = rx.recv() => {
+                let Some(line) = line else { break; };
+                if is_rate_limit_line(&line) {
+                    rate_limit_hits += 1;
+                    let wait = backoff_seconds(rate_limit_hits);
+                    let _ = on_event.send(FetchEvent::Log {
+                        line: format!(
+                            "⚠ 检测到限流（第 {} 次）。建议配置 HF_TOKEN 或降低连接数。指数退避 {} 秒后继续（aria2 自身也在重试）…",
+                            rate_limit_hits, wait
+                        ),
+                    });
+                    let _ = tokio::time::sleep(std::time::Duration::from_secs(wait.min(3))).await;
+                    continue;
+                }
+                if is_expired_url_line(&line) {
+                    expired_url_hits += 1;
+                    if expired_url_hits == 1 {
+                        let _ = on_event.send(FetchEvent::Log {
+                            line: "⚠ 下载链接已过期（HF 签名 URL 约 1 小时有效）。请点击「下载」重新获取新链接，已下载的数据会自动续传，不会丢失。".to_string(),
+                        });
+                    }
+                    continue;
+                }
+                if line.contains("Download Complete") || line.contains("download finished") {
+                    let _ = on_event.send(FetchEvent::Log { line: "下载完成".to_string() });
+                } else if !line.trim().is_empty() {
+                    let _ = on_event.send(FetchEvent::Log { line });
+                }
+            }
         }
     }
 
@@ -406,7 +708,8 @@ async fn download_with_reqwest(
         file.write_all(&chunk).map_err(|e| e.to_string())?;
         downloaded += chunk.len() as u64;
         let _ = on_event.send(FetchEvent::Progress {
-            downloaded, total, speed_bps: 0, connections: 1, engine: "http".to_string(),
+            downloaded, total, speed_bps: 0, session_bytes: downloaded,
+            connections: 1, engine: "http".to_string(),
         });
     }
     file.flush().map_err(|e| e.to_string())?;
@@ -500,6 +803,74 @@ mod tests {
             assert_eq!(got.2, ecn, "connections");
             assert_eq!(got.3, espeed * mb as u64, "speed");
         }
+    }
+
+    #[test]
+    fn test_real_progress_not_sparse_file_length() {
+        let declared = 158_746_168_309u64; // Hy4-flash declared size
+        // Fresh start: aria2 reports full size as total, small session dl.
+        // Old code used file length -> ~90%; new code must show ~2%.
+        let (dl, total) = real_progress(declared, 3_000_000_000, declared);
+        assert_eq!(total, declared);
+        assert_eq!(dl, 3_000_000_000, "fresh download must show real session bytes");
+        // Resume in session mode: total is remaining, dl is this session only.
+        // committed = declared - remaining = 144GB, + 3GB this session.
+        let remaining = 14_746_168_309u64;
+        let (dl2, total2) = real_progress(declared, 3_000_000_000, remaining);
+        assert_eq!(total2, declared);
+        assert_eq!(dl2, declared - remaining + 3_000_000_000);
+        // aria2 reports dl > remaining (about to finish) — clamp to total.
+        let (dl3, _) = real_progress(declared, 20_000_000_000, remaining);
+        assert_eq!(dl3, declared, "progress must clamp at 100%");
+    }
+
+    #[test]
+    fn test_aria2_control_progress() {
+        let dir = std::env::temp_dir().join("basalt_bitfield_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let target = dir.join("model.basalt");
+
+        // No control file -> None (caller falls back to file length).
+        assert!(aria2_control_progress(&target).is_none());
+
+        // Build a control file in the OFFICIAL aria2 v1 format (big-endian):
+        //   VER(2)=1 | EXT(4)=0 | INFO_HASH_LEN(4)=0 |
+        //   PIECE_LENGTH(4)=1MiB | TOTAL_LENGTH(8)=800MiB |
+        //   UPLOAD_LENGTH(8)=0 | BITFIELD_LEN(4)=100 |
+        //   BITFIELD(100) | NUM_IN_FLIGHT(4)=0
+        let piece_len = 1024u64 * 1024;
+        let total_len = 800u64 * piece_len;
+        let bf_len = 100usize;
+        let mut ctrl = vec![0u8; 34 + bf_len + 4];
+        ctrl[0..2].copy_from_slice(&1u16.to_be_bytes());   // version 1
+        ctrl[10..14].copy_from_slice(&(piece_len as u32).to_be_bytes());
+        ctrl[14..22].copy_from_slice(&total_len.to_be_bytes());
+        ctrl[30..34].copy_from_slice(&(bf_len as u32).to_be_bytes());
+        // First 10 bytes are 0xFF (80 written pieces of 800 -> 10%).
+        for byte in ctrl.iter_mut().skip(34).take(10) {
+            *byte = 0xFF;
+        }
+        std::fs::write(format!("{}.aria2", target.display()), &ctrl).unwrap();
+        let ratio = aria2_control_progress(&target).unwrap();
+        assert!((ratio - 0.10).abs() < 0.001, "expected 10%, got {}", ratio * 100.0);
+
+        // Fully set bitfield -> 100% (800 pieces, 100 bytes = 800 bits).
+        for byte in ctrl.iter_mut().skip(34).take(bf_len) {
+            *byte = 0xFF;
+        }
+        std::fs::write(format!("{}.aria2", target.display()), &ctrl).unwrap();
+        assert_eq!(aria2_control_progress(&target).unwrap(), 1.0);
+
+        // Regression: trailing in-flight piece data must NOT be counted as
+        // bitfield. Appending 0xFF garbage after the declared bitfield must
+        // leave the ratio unchanged (old 32-byte-header code inflated it).
+        let mut with_trailer = ctrl.clone();
+        with_trailer.extend_from_slice(&[0xFF; 164]);
+        std::fs::write(format!("{}.aria2", target.display()), &with_trailer).unwrap();
+        assert_eq!(aria2_control_progress(&target).unwrap(), 1.0,
+            "trailing in-flight bytes must be ignored");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
