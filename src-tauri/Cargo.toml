@@ -1,6 +1,6 @@
 [package]
 name = "basalt-desktop"
-version = "0.1.6"
+version = "0.1.7"
 description = "A simple Windows desktop wrapper for Basalt local inference engine"
 authors = ["Kuang"]
 edition = "2021"
