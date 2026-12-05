@@ -1,9 +1,11 @@
 //! Hardware auto-tuning via Basalt's official `basalt-probe` tool.
 //!
-//! `basalt-probe` benchmarks the machine and prints suggested values (e.g.
-//! --pool-workers). It is manual: it changes and saves nothing. Importantly,
-//! not every model supports PROBE (Inkling 2 Mini reports "has no probe"), so
-//! we stream the raw output and let the UI explain unsupported models.
+//! `basalt-probe` benchmarks the MACHINE (GPU copy rate, CPU expert timing)
+//! and prints suggested hardware parameters (e.g. --pool-workers). It is NOT a
+//! per-model optimization plan: official per-model recommendations (KV family,
+//! context ceiling, expert-cache) live in `suggest.rs`. It is manual: it changes
+//! and saves nothing. Some runtimes do not expose PROBE (Inkling 2 Mini reports
+//! "has no probe"); that is normal and does not affect the recommendations.
 
 use crate::engine::basalt_exe;
 use crate::service::read_config;
@@ -21,16 +23,25 @@ pub enum TuneEvent {
     Error { message: String },
 }
 
-/// Run `basalt-probe` for the installed engine + configured model and stream
-/// its output line by line. The caller must have stopped the engine first
-/// (PROBE starts its own engine instance and needs the GPU exclusively).
+/// Run `basalt-probe` for the installed engine + currently selected model and
+/// stream its output line by line. The caller must have stopped the engine
+/// first (PROBE starts its own engine instance and needs the GPU exclusively).
+///
+/// `model_path` is the UI's current `#cfgModel` value. Clicking "选用" only
+/// changes the UI, not the on-disk config, so reading the disk alone would
+/// probe a stale model. Falls back to disk when not supplied.
 #[tauri::command]
 pub async fn run_probe(
     state: State<'_, AppState>,
+    model_path: Option<String>,
     on_event: Channel<TuneEvent>,
 ) -> Result<String, String> {
     let config = read_config(&state)?
         .ok_or_else(|| "尚未生成配置，请先到「启动控制」保存配置".to_string())?;
+    let effective_model = model_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| config.model_path.clone());
     if config.engine_version.is_empty() {
         return Err("未找到已安装的引擎".to_string());
     }
@@ -43,12 +54,12 @@ pub async fn run_probe(
     if !engine.exists() {
         return Err(format!("未找到引擎: {}", engine.display()));
     }
-    if config.model_path.is_empty() {
+    if effective_model.is_empty() {
         return Err("尚未选择模型".to_string());
     }
 
     let _ = on_event.send(TuneEvent::Log {
-        line: "正在启动官方 basalt-probe（会独占显卡，请勿同时运行引擎）...".to_string(),
+        line: format!("正在启动官方 basalt-probe（模型 {}，会独占显卡，请勿同时运行引擎）...", effective_model),
     });
 
     // Build args: probe file, then engine flags after `--`.
@@ -56,7 +67,7 @@ pub async fn run_probe(
     crate::process_util::no_window(&mut cmd);
     cmd.current_dir(&engine_root)
         .arg("--model")
-        .arg(&config.model_path)
+        .arg(&effective_model)
         .arg("--engine")
         .arg(&engine)
         .arg("--")

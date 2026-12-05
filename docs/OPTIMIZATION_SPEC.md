@@ -43,7 +43,7 @@
 | 工具 | 作用 | 局限 |
 |---|---|---|
 | `suggest`（我们按显存算） | 秒出、离线、给「能启动」的配置 | 估算，未必最快 |
-| `basalt-probe`（官方实测） | 测机器参数（pool-workers 等） | 多数模型不支持（"Inkling has no probe"） |
+| `basalt-probe`（官方实测） | 测**本机硬件**参数（pool-workers / adapt-every 等），与模型无关 | 部分模型运行时未开放接口（如 Inkling "has no probe"），属正常现象；**不是「不支持官方优化」**——按模型的官方推荐配置由 `suggest` 给出 |
 | `basalt-bench`（我们新集成） | 真实 decode tok/s，找最快配置 | 独占显卡、每配置 1-3 分钟 |
 
 三者互补——没有谁替代谁。这正是我们 UI 里三块并存的原因。
@@ -132,7 +132,7 @@
 |---|---|---|---|---|---|
 | **Inkling-2-Mini** | ✅ | nvfp4 | **131072**（最快，默认推荐）或 524288（最长，手动高级选项） | 1600 | 实测 131072+ec1600+vr300 = 95.9 tok/s；已应用此配置 |
 | Gemma-4-31B | ❌ | — | — | — | 24.3GiB dense 权重装不进 16GB 卡，无解 |
-| Hy4-flash | ⚠️ | fp8 | — | — | 需 32GB+ 卡或双 16GB split；且本机仅下载 58% |
+| Hy4-flash | ⚠️ 可启动但很慢 | fp8 | 131072（当前） | 1200（当前） | 2026-12-05 实测能启动、仅 2 warn 但约 10 tok/s；warn「2337 experts on SSD (8.7 GiB)」= 专家溢出到 SSD 是瓶颈，需 32GB+ 卡或双 16GB `--gpu 0,1 --gpu-mode peer`；调 KV/上下文救不回速度 |
 
 ## 五、给用户的核心结论
 
@@ -142,3 +142,5 @@
 4. **低精度 KV 是免费午餐**：Inkling nvfp4 比 fp16 省 3 倍显存且更快，官方推荐。
 5. **官方默认 vs 本机实测冲突时信实测**：`expert-cache` 官方 auto、本机 1600 更快；这正是「实测最快配置」按钮存在的意义。
 6. **本项目的三层 UI（估算 / 实测 / probe）与官方工具链一一对应**，设计方向正确。
+7. **probe 不是「按模型优化」**：官方 probe 只测机器硬件参数，与模型无关；每个模型的官方推荐配置（KV 族 / 上下文上限 / expert-cache）在 `suggest.rs` 中，切换模型即时算出。个别模型报 "has no probe" 不代表没有官方优化方案。
+8. **Hy4-flash 慢的根因是专家 spill 到 SSD**（2026-12-05 实测）：16GB 单卡可启动、仅 2 warn，但约 10 tok/s；warn 明确提示「2337 experts on SSD (8.7 GiB) · --gpu 0,1 --gpu-mode peer」。这是硬件配置问题，调 KV / 上下文 / expert-cache 无效，需 32GB+ 卡或双卡 peer。

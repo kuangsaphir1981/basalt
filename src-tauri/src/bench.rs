@@ -234,21 +234,39 @@ fn sanitize(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).take(40).collect()
 }
 
-/// Run the full benchmark scan for the currently configured model.
+/// Resolve which model path the scan should use: the UI selection wins over
+/// the on-disk config. Returns (path, from_ui).
+fn resolve_bench_model_path(model_path: Option<String>, disk_path: &str) -> (String, bool) {
+    let from_ui = model_path.is_some();
+    let selected = model_path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    (selected.unwrap_or_else(|| disk_path.to_string()), from_ui)
+}
+
+/// Run the full benchmark scan for the currently selected model.
 /// Streams progress via `on_event`; returns the ranked JSON on success.
+///
+/// `model_path` comes from the UI's current `#cfgModel` value. It is essential
+/// that the frontend passes it: clicking "选用" on a downloaded model only
+/// updates the UI (`cfgModel.value`), it does NOT save to disk until the user
+/// visits "启动控制" and saves. Reading `read_config().model_path` alone would
+/// therefore benchmark a stale model (e.g. always Inkling) even while the user
+/// is looking at Hy4-flash. Fall back to the on-disk config for compatibility.
 #[tauri::command]
 pub async fn run_bench_scan(
     state: State<'_, AppState>,
+    model_path: Option<String>,
     on_event: Channel<BenchEvent>,
 ) -> Result<String, String> {
     let config = read_config(&state)?
         .ok_or_else(|| "尚未生成配置，请先到「启动控制」保存配置".to_string())?;
-    if config.model_path.is_empty() {
+    // Prefer the explicitly selected model from the UI; fall back to disk.
+    let (effective_path, from_ui) = resolve_bench_model_path(model_path, &config.model_path);
+    if effective_path.is_empty() {
         return Err("尚未选择模型".to_string());
     }
-    let model = PathBuf::from(&config.model_path);
+    let model = PathBuf::from(&effective_path);
     if !model.exists() {
-        return Err(format!("模型文件不存在: {}", config.model_path));
+        return Err(format!("模型文件不存在: {}", effective_path));
     }
     let model_name = model.file_name().and_then(|s| s.to_str()).unwrap_or("model").to_string();
 
@@ -266,8 +284,9 @@ pub async fn run_bench_scan(
 
     let (preset_name, grid) = grid_for(&model_name);
     let total = grid.kvs.len() * grid.contexts.len() * grid.experts.len() * grid.reserves.len();
+    let source = if from_ui { "当前选中" } else { "磁盘配置" };
     let _ = on_event.send(BenchEvent::Log {
-        line: format!("模型: {} | 档位: {} | KV 候选 {} | 共 {} 个配置，每个需加载模型约 1-3 分钟，请耐心等待。", model_name, preset_name, grid.kvs.join("/"), total),
+        line: format!("模型（{}）: {} | 档位: {} | KV 候选 {} | 共 {} 个配置，每个需加载模型约 1-3 分钟，请耐心等待。", source, model_name, preset_name, grid.kvs.join("/"), total),
     });
 
     // Require the UI to have stopped the engine (same contract as run_probe),
@@ -283,7 +302,7 @@ pub async fn run_bench_scan(
                     let _ = on_event.send(BenchEvent::Log { line: format!("⏳ 正在实测: {}", label) });
 
                     let args = vec![
-                        "--model".to_string(), config.model_path.clone(),
+                        "--model".to_string(), effective_path.clone(),
                         "-t".to_string(), "conv,struct,prose".to_string(),
                         "-r".to_string(), "1".to_string(),
                         "--logs".to_string(), log_dir.to_string_lossy().to_string(),
@@ -376,6 +395,30 @@ mod tests {
         let (n, g) = grid_for("DeepSeek-V4.1-Flash-NVFP4.basalt");
         assert_eq!(n, "fp8");
         assert_eq!(g.kvs, &["fp8"]);
+        // Hy4-flash must NOT fall into the Inkling grid (the reported bug).
+        let (n, g) = grid_for("Hy4-flash-UD-Q4_K_XL.basalt");
+        assert_eq!(n, "fp8", "Hy4 must use the fp8 grid, not inkling");
+        assert_eq!(g.kvs, &["fp8"]);
+    }
+
+    #[test]
+    fn ui_selected_model_overrides_disk_config() {
+        // Clicking "选用" only changes the UI, not the on-disk config:
+        // the UI value MUST win or the scan silently benchmarks a stale model.
+        let (p, from_ui) = resolve_bench_model_path(
+            Some("/models/Hy4-flash-UD-Q4_K_XL.basalt".to_string()),
+            "/models/Inkling-2-Mini-NVFP4-MX8.basalt",
+        );
+        assert!(p.contains("Hy4-flash"), "should benchmark the UI-selected model: {}", p);
+        assert!(from_ui);
+        // No UI selection -> fall back to disk (backward compatible).
+        let (p, from_ui) = resolve_bench_model_path(None, "/models/Inkling-2-Mini.basalt");
+        assert!(p.contains("Inkling"));
+        assert!(!from_ui);
+        // Blank UI value -> fall back to disk too.
+        let (p, from_ui) = resolve_bench_model_path(Some("  ".to_string()), "/models/Inkling-2-Mini.basalt");
+        assert!(p.contains("Inkling"));
+        assert!(from_ui, "blank-but-present still counted as UI-sourced for logging");
     }
 
     #[test]

@@ -376,6 +376,10 @@ pub fn recommend(file_name: &str, vram_total_mib: Option<u64>) -> RecommendedTun
                 notes.push(
                     "超 32,768 时 elastic KV；fp8 约 8.4 GiB@1M（fp16 约 14.3 GiB）。".to_string(),
                 );
+                notes.push(
+                    "本机实测（RTX 5070 Ti 16GB）：可启动但仅约 10 tok/s；引擎 warn「2337 experts on SSD (8.7 GiB)」——专家 spill 到 SSD 是瓶颈。\n\
+                     官方要求 32GB+ 卡，或多卡 `--gpu 0,1 --gpu-mode peer` 让专家留在显存；单卡 16GB 调参救不回速度。".to_string(),
+                );
             }
             if m.name == "DeepSeek-V4.1-Flash" {
                 notes.push(

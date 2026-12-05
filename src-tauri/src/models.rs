@@ -140,7 +140,7 @@ pub fn model_presets() -> Vec<ModelPreset> {
             vram_hint: "MoE 专家可 spill，需大内存".into(),
             variants: vec![
                 variant("hy4-nvfp4", "NVFP4", "Hy4-flash-NVFP4.basalt", 158.75,
-                    "⚠ 158.75GB，下载前请确认磁盘空间；MoE 专家可 spill，但越大越慢（本机仅 58% 下载完）"),
+                    "⚠ 158.75GB，下载前请确认磁盘空间；MoE 专家可 spill 到 RAM/SSD，越依赖 SSD 越慢（本机 16GB 单卡实测约 10 tok/s，需多卡 peer 或 32GB+ 卡）"),
             ],
         },
         ModelPreset {
@@ -391,6 +391,54 @@ pub async fn list_downloaded_models(state: State<'_, AppState>) -> Result<Vec<Do
     Ok(result)
 }
 
+/// Resolve `path` only if it is a real `.basalt` file inside `models_dir`.
+/// Canonicalizing both sides defeats `..` traversal and symlinks to files
+/// outside the directory (e.g. a link pointing at a system file).
+fn validate_deletable_model_path(models_dir: &std::path::Path, path: &str) -> Result<std::path::PathBuf, String> {
+    let target = std::path::PathBuf::from(path);
+    if !target.extension().and_then(|e| e.to_str()).map_or(false, |e| e.eq_ignore_ascii_case("basalt")) {
+        return Err("只能删除 .basalt 模型文件".to_string());
+    }
+    let root = models_dir.canonicalize().map_err(|e| format!("模型目录不可访问: {}", e))?;
+    let resolved = target.canonicalize().map_err(|e| format!("找不到模型文件: {}", e))?;
+    if !resolved.starts_with(&root) {
+        return Err("拒绝删除模型目录之外的文件".to_string());
+    }
+    Ok(resolved)
+}
+
+/// Delete a downloaded model pack (and its aria2 control file).
+///
+/// Safety: the target must be a `.basalt` file physically located inside the
+/// configured models directory. Symlink / `..` traversal is rejected via
+/// canonicalization, and a pack currently being downloaded is refused so we
+/// never delete a file an aria2 writer still holds open.
+#[tauri::command]
+pub async fn delete_downloaded_model(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let resolved = validate_deletable_model_path(&state.models_dir(), &path)?;
+
+    // Refuse to delete a pack that is being downloaded right now.
+    let file_name = resolved.file_name().unwrap_or_default().to_string_lossy().to_string();
+    if let Ok(active) = state.active_download.lock() {
+        if active.as_deref() == Some(file_name.as_str()) {
+            return Err("该模型正在下载中，请先取消下载再删除".to_string());
+        }
+    }
+
+    // Stop any stale aria2 writer targeting this file before removing it,
+    // otherwise the writer could recreate the sparse file afterwards.
+    crate::process_util::kill_stale_aria2_for(&file_name);
+
+    std::fs::remove_file(&resolved).map_err(|e| format!("删除模型文件失败: {}", e))?;
+    // The `.aria2` piece-bitfield control file is left behind for orphaned
+    // downloads; remove it too so it cannot poison a future re-download.
+    let control = std::path::PathBuf::from(format!("{}.aria2", resolved.display()));
+    if control.exists() {
+        let _ = std::fs::remove_file(&control);
+    }
+    Ok(())
+}
+
 /// Download a model pack from HuggingFace with aria2 acceleration + resume.
 #[tauri::command]
 pub async fn download_model(
@@ -429,6 +477,27 @@ mod tests {
             let v = gemma.variants.iter().find(|v| v.id == id).unwrap();
             assert!(v.incompatible_reason.is_none(), "{} should be loadable", id);
         }
+    }
+
+    #[test]
+    fn delete_path_validation_rejects_wrong_extension_and_outside_files() {
+        let root = std::env::temp_dir().join(format!("basalt-del-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inside = root.join("model.basalt");
+        std::fs::write(&inside, b"x").unwrap();
+        let outside = std::env::temp_dir().join(format!("basalt-outside-{}.basalt", std::process::id()));
+        std::fs::write(&outside, b"x").unwrap();
+
+        assert!(validate_deletable_model_path(&root, inside.to_str().unwrap()).is_ok());
+        assert!(validate_deletable_model_path(&root, outside.to_str().unwrap()).is_err());
+        // Non-basalt file inside the directory is still refused.
+        let txt = root.join("notes.txt");
+        std::fs::write(&txt, b"x").unwrap();
+        assert!(validate_deletable_model_path(&root, txt.to_str().unwrap()).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&outside);
     }
 
     #[test]

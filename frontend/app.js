@@ -257,11 +257,12 @@ async function refreshModels() {
           // Status and progress are separate boxes with different colors:
           // status = what state the file is in, progress = how much is on disk.
           let statusBox, progressBox = '';
+          const isDownloading = activeDownloadIds.has(d.resumeVariantId) || activeDownloadIds.has(d.id);
           if (!d.valid) {
             statusBox = `<span class="tag warn-tag">格式不符</span>`;
           } else if (d.complete) {
             statusBox = `<span class="tag ok">可用</span>`;
-          } else if (activeDownloadIds.has(d.id)) {
+          } else if (isDownloading) {
             statusBox = `<span class="tag warn">下载中…</span>`;
           } else {
             statusBox = `<span class="tag warn">未完成</span>`;
@@ -282,9 +283,14 @@ async function refreshModels() {
             ? `<button class="btn primary resume-model" data-variant="${d.resumeVariantId}" style="margin-left:6px">续传</button>` : '';
           const useBtn = d.complete
             ? `<button class="btn ghost use-model" data-path="${d.path}">选用</button>` : '';
+          // Downloading packs are owned by the live panel; hide delete there.
+          // The backend independently guards on the file name as the
+          // authoritative check.
+          const deleteBtn = isDownloading ? ''
+            : `<button class="btn danger mini delete-model" data-path="${d.path}" data-name="${d.name}" title="从磁盘删除该模型文件（不可恢复）">删除</button>`;
           // During an active download the live panel owns the progress bar;
           // the on-disk snapshot here lags behind and would look contradictory.
-          const progressBar = (!d.complete && d.valid && !activeDownloadIds.has(d.id))
+          const progressBar = (!d.complete && d.valid && !isDownloading)
             ? `<div class="mini-progress"><div class="mini-progress-fill" style="width:${d.progress.toFixed(1)}%"></div></div>` : '';
           return `<div class="list-item model-found${d.incompatibleReason ? ' incompatible-item' : ''}">
             <div>
@@ -295,7 +301,7 @@ async function refreshModels() {
             </div>
             <div style="text-align:right">
               <div>${sizeLine}</div>
-              ${useBtn}${resumeBtn}
+              ${useBtn}${resumeBtn}${deleteBtn}
             </div>
           </div>`;
         }).join('')
@@ -305,6 +311,26 @@ async function refreshModels() {
         $('cfgModel').value = b.dataset.path;
         refreshRecommendation();
         toast('已选用模型，请到「启动控制」确认');
+      });
+    });
+    // Permanently delete a downloaded pack from disk. Confirm with the exact
+    // file name + path so a mis-click cannot silently erase a 100+ GB model.
+    document.querySelectorAll('.delete-model').forEach(b => {
+      b.addEventListener('click', async () => {
+        const { path, name } = b.dataset;
+        if (!confirm(`确定从磁盘删除这个模型？此操作不可恢复。\n\n模型：${name}\n路径：${path}\n\n删除后如需使用需重新下载。`)) return;
+        b.disabled = true;
+        try {
+          await invoke('delete_downloaded_model', { path });
+          // If the deleted pack was the one selected, clear the picker so the
+          // engine is never started against a missing file.
+          if ($('cfgModel').value === path) $('cfgModel').value = '';
+          toast('已删除模型: ' + name);
+          await refreshModels();
+        } catch (e) {
+          b.disabled = false;
+          toast('删除失败: ' + e);
+        }
       });
     });
     // Resume an incomplete model download from the breakpoint (aria2 -c).
@@ -978,7 +1004,18 @@ async function runBenchScan() {
     }
   } catch (_) {}
 
-  logEl.textContent += '> 开始实测扫描（每个配置需 1-3 分钟加载模型）...\n';
+  // CRITICAL: pass the model currently selected in the UI. Clicking "选用"
+  // on a downloaded model updates #cfgModel but does NOT save to disk, so
+  // rely on the backend's on-disk config would scan a stale model (Inkling).
+  const benchModelPath = ($('cfgModel') && $('cfgModel').value || '').trim();
+  if (!benchModelPath) {
+    tag.textContent = '失败';
+    tag.className = 'tag warn';
+    logEl.textContent += '\n✗ 尚未选择模型，请先在「模型安装」页点「选用」或在启动控制里填写模型路径。\n';
+    btn.disabled = false;
+    return;
+  }
+  logEl.textContent += `> 开始实测扫描：${benchModelPath}（每个配置需 1-3 分钟加载模型）...\n`;
   const channel = new Channel();
   channel.onmessage = (payload) => {
     const log = payload.log || payload.Log;
@@ -1018,7 +1055,7 @@ async function runBenchScan() {
   };
 
   try {
-    await invoke('run_bench_scan', { onEvent: channel });
+    await invoke('run_bench_scan', { modelPath: benchModelPath, onEvent: channel });
   } catch (e) {
     tag.textContent = '失败';
     tag.className = 'tag warn';
@@ -1067,6 +1104,16 @@ async function runProbe() {
     }
   } catch (_) {}
 
+  // Use the model currently selected in the UI, not the stale on-disk config.
+  const probeModelPath = ($('cfgModel') && $('cfgModel').value || '').trim();
+  if (!probeModelPath) {
+    $('probeTag').textContent = '失败';
+    $('probeTag').className = 'tag warn';
+    logEl.textContent += '\n✗ 尚未选择模型，请先在「模型安装」页点「选用」。\n';
+    btn.disabled = false;
+    return;
+  }
+
   const channel = new Channel();
   channel.onmessage = (payload) => {
     // Tauri serializes enum variants as { variantName: data }.
@@ -1080,10 +1127,10 @@ async function runProbe() {
       if (done.unsupported) {
         $('probeTag').textContent = '模型不支持';
         $('probeTag').className = 'tag warn';
-        logEl.textContent += '\n⚠ 当前模型不支持官方自动调优（has no probe）。\n' +
-          '该工具仅支持带自适应专家层的模型（如 Qwen3.8-Flash-Next / DeepSeek）。\n' +
-          'Inkling 2 Mini 的速度主要受 expert-cache 影响，可在「高级设置」里微调；\n' +
-          '本机 16GB 卡 + 128K 上下文实测：1200≈69-88 tok/s，1600≈102-144 tok/s，1800 会超出显存预留。\n';
+        logEl.textContent += '\n⚠ 该模型运行时未开放 PROBE 接口（has no probe），属正常现象。\n' +
+          'probe 只测本机硬件参数（pool-workers / adapt-every 等），与模型无关；\n' +
+          '各模型的官方推荐配置已在上方「按显存估算」即时算好，不受影响。\n' +
+          '要找本机最快档位，请用上方「实测最快配置」（basalt-bench）。\n';
       } else {
         $('probeTag').textContent = '已完成';
         $('probeTag').className = 'tag ok';
@@ -1098,7 +1145,7 @@ async function runProbe() {
   };
 
   try {
-    await invoke('run_probe', { onEvent: channel });
+    await invoke('run_probe', { modelPath: probeModelPath, onEvent: channel });
   } catch (e) {
     $('probeTag').textContent = '失败';
     $('probeTag').className = 'tag warn';

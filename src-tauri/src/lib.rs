@@ -54,6 +54,7 @@ pub fn run() {
             models::list_models,
             models::list_downloaded_models,
             models::download_model,
+            models::delete_downloaded_model,
             service::save_config,
             service::load_config,
             service::get_status,
