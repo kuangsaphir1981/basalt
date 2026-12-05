@@ -101,6 +101,22 @@ pub fn model_presets() -> Vec<ModelPreset> {
         // ---- Added 2026-12-04: the remaining 4 repos shown on the user's
         // HuggingFace page. Filenames AND byte sizes verified via HF API. ----
         ModelPreset {
+            id: "qwen4-35b-a3b".into(),
+            name: "Qwen4-35B-A3B".into(),
+            repo: "Qwen/Qwen4-35B-A3B".into(),
+            context: "1M".into(),
+            vram_hint: "16GB 卡可跑（专家 spill 到 RAM，单卡 16GB 实测约 124 tok/s）".into(),
+            variants: vec![
+                ModelVariant {
+                    incompatible_reason: Some(
+                        "⛔ 未发布官方 .basalt 包——请先自行转换生成（见下方说明），转换完成后把 .basalt 文件放入模型目录即可识别并使用".into()
+                    ),
+                    ..variant("qwen4-nvfp4", "需自行转换（官方无包）", "Qwen4-35B-A3B.basalt", 42.3,
+                        "⚠ 官方仓库未发布 .basalt；用 `python3 tools/convert/convert.py --checkpoint Qwen4-35B-A3B --out Qwen4-35B-A3B.basalt` 自行转换（BF16 checkpoint）；或 RadixArk/Qwen4-35B-A3B-NVFP4 同命令转换（精度更贴近 BF16）；或 Qwen/Qwen4-35B-A3B-FP8。DFlash 2 drafter 可从 RadixArk/Qwen4-35B-A3B-Dflash2 附加。16GB 卡实测（RTX 5060 Ti）：13.7 GiB on card + 6.0 GiB experts in RAM，99.5% expert hit，约 124 tok/s；本机 RTX 5070 Ti 16GB 实测未跑，需自行实测")
+                },
+            ],
+        },
+        ModelPreset {
             id: "qwen36-35b-a3b".into(),
             name: "Qwen3.6-35B-A3B".into(),
             repo: "jesdga/Qwen3.6-35B-A3B-Basalt".into(),
@@ -239,6 +255,7 @@ fn guess_name(file_name: &str) -> String {
         ("flash-next", "Qwen3.8-Flash-Next"),
         ("qwen3.8", "Qwen3.8"),
         ("qwen3.6", "Qwen3.6-35B-A3B"),
+        ("qwen4", "Qwen4-35B-A3B"),
         ("deepseek", "DeepSeek-V4.1-Flash"),
         ("inkling", "Inkling 2 Mini"),
         ("hy4", "Hy4-flash"),

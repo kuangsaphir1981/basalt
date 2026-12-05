@@ -100,6 +100,21 @@ const KNOWN: &[KnownModel] = &[
         fixed_card_mib: 2600,
     },
     KnownModel {
+        keys: &["qwen4-35b", "qwen4"],
+        name: "Qwen4-35B-A3B",
+        ceiling: 1048576,
+        kv: Some("int8"),
+        expert_cache: None,
+        // Estimated ~10.3 KiB/pos at int8 (same architecture shape family as
+        // Qwen3.6-35B-A3B: 40 layers, 2 KV heads x 256, mostly GDN). Official
+        // docs do not publish a per-position number; treat as a conservative
+        // upper bound — actual KV cost may be lower.
+        kv_bytes_per_pos: 10 * 1024 + 600,
+        // Official RTX 5060 Ti 16GB doc: 13.7 GiB on card + 6.0 GiB experts
+        // in RAM. Fixed card cost so the KV budget is honest.
+        fixed_card_mib: 14000,
+    },
+    KnownModel {
         keys: &["35b-a3b", "qwen3.6"],
         name: "Qwen3.6-35B-A3B",
         ceiling: 262144,
@@ -365,6 +380,14 @@ pub fn recommend(file_name: &str, vram_total_mib: Option<u64>) -> RecommendedTun
             if m.name == "Qwen3.8-Flash-Next" {
                 notes.push(
                     "Flash-Next 非 Inkling：expert-cache 留空=自动（填满前权重+会话+预留后的显存）；int8 半显存。".to_string(),
+                );
+            }
+            if m.name == "Qwen4-35B-A3B" {
+                notes.push(
+                    "Qwen4-35B-A3B（qwen4exp，kA3b shape）：int8 未公开精确 KiB/pos，按 Qwen3.6 同架构估算 ~10.3 KiB/pos；推荐 1M 上限只作装载上限，实际以显存下调值为准。".to_string(),
+                );
+                notes.push(
+                    "Pack 需自行转换（官方仓库未发布 .basalt 包）：BF16 checkpoint → `convert.py --checkpoint Qwen4-35B-A3B`；或 RadixArk NVFP4 / Qwen FP8 checkpoint 同命令转换；DFlash 2 drafter 可从 RadixArk/Qwen4-35B-A3B-Dflash2 附加。16GB 卡单卡实测（RTX 5060 Ti）：13.7 GiB on card + 6.0 GiB experts in RAM，99.5% expert cache hit，约 124 tok/s conversation / 200 structured output / 130 prose。".to_string(),
                 );
             }
             if m.name == "Qwen3.6-35B-A3B" {
