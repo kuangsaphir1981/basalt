@@ -186,7 +186,7 @@ def hf_download(repo: str, rel_path: str, dest: Path, token: str = "") -> None:
         log(f"已存在 {rel_path} ({dest.stat().st_size / 1048576:.1f} MB)，跳过")
         return
     url = f"https://huggingface.co/{repo}/resolve/main/{quote(rel_path)}"
-    headers = {"User-Agent": "BasaltDesktop/0.1.5"}
+    headers = {"User-Agent": "BasaltDesktop/0.1.6"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     part = dest.with_name(dest.name + ".part")
